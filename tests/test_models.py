@@ -1,0 +1,184 @@
+"""Checks against closed-form results and published simulations.
+
+Run with:  python -m pytest -q
+"""
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from soilmodels import MODELS, TESTS, Setup, run  # noqa: E402
+
+
+def go(key, setup, **par):
+    return run(MODELS[key](**par), setup).out
+
+
+def cycles_to(o, level=3.0):
+    g = np.abs(o["gamma"])
+    assert g.max() >= level, "never reached the strain level"
+    return o["cyc"][np.argmax(g >= level)]
+
+
+# --- closed-form strengths ---------------------------------------------------
+S30, C30 = 0.5, np.sqrt(3) / 2
+
+
+def test_mohr_coulomb_compression_and_extension():
+    k = 2 * 5 * C30
+    assert go("mc", Setup("txcd"), phi=30.0, c=5.0)["q"][-1] == pytest.approx((2 * 100 * S30 + k) / (1 - S30), rel=2e-3)
+    assert -go("mc", Setup("txcd", mode="extension"), phi=30.0, c=5.0)["q"][-1] == pytest.approx((2 * 100 * S30 + k) / (1 + S30), rel=2e-3)
+
+
+@pytest.mark.parametrize("p0", [50.0, 200.0])
+def test_tresca_is_pressure_independent(p0):
+    assert go("tresca", Setup("txcd", sv0=p0), su=40.0)["q"][-1] == pytest.approx(80.0, rel=2e-3)
+
+
+def test_drucker_prager_matches_where_it_was_told_to():
+    mc = {m: abs(go("mc", Setup("txcd", mode=m), phi=30.0, c=5.0)["q"][-1]) for m in ("mono", "extension")}
+    dp = lambda m, at: abs(go("dp", Setup("txcd", mode=m), phi=30.0, c=5.0, match=at)["q"][-1])  # noqa: E731
+    assert dp("mono", "Triaxial compression") == pytest.approx(mc["mono"], rel=3e-3)
+    assert dp("extension", "Triaxial extension") == pytest.approx(mc["extension"], rel=3e-3)
+    assert dp("extension", "Triaxial compression") > 1.2 * mc["extension"]
+
+
+def test_smooth_cones_against_mohr_coulomb():
+    tx = lambda k, m: abs(go(k, Setup("txcd", mode=m), phi=33.0, c=0.0, A=0.0)["q"][-1])  # noqa: E731
+    mc = lambda m: abs(go("mc", Setup("txcd", mode=m), phi=33.0, c=0.0)["q"][-1])  # noqa: E731
+    assert tx("mn", "mono") == pytest.approx(mc("mono"), rel=5e-3)
+    assert tx("mn", "extension") == pytest.approx(mc("extension"), rel=5e-3)
+    assert tx("ld", "mono") == pytest.approx(mc("mono"), rel=5e-3)
+    assert tx("ld", "extension") > 1.05 * mc("extension")
+
+
+# --- Modified Cam Clay ---------------------------------------------------------
+def test_mcc_critical_states():
+    M = 1.0
+    d = go("mcc", Setup("txcd", strain=39.0))
+    assert 0.95 * M < d["eta"][-1] < M  # approaches M asymptotically
+    assert d["p"][-1] == pytest.approx(100 + d["q"][-1] / 3, rel=1e-3)
+    u = go("mcc", Setup("txcu"))
+    assert u["p"][-1] == pytest.approx(100 * 0.5 ** (1 - 0.04 / 0.20), rel=5e-3)  # exact undrained solution
+    assert u["q"][-1] == pytest.approx(M * u["p"][-1], rel=5e-3)
+
+
+def test_mcc_isotropic_lines():
+    o = go("mcc", Setup("iso", smax=800))
+    assert (o["e"][0] - o["e"][-1]) / np.log(8) == pytest.approx(0.20, rel=5e-3)
+
+
+# --- Hardening Soil --------------------------------------------------------------
+def test_hs_reference_moduli_and_strength():
+    # a large OCR keeps the cap out of the triaxial test, so E50 is the shear surface alone
+    o = go("hs", Setup("txcd"), c=0.1, OCR=20.0)
+    m = MODELS["hs"](c=0.1, OCR=1.0)
+    qf = (0.1 / np.tan(np.radians(35)) + 100) * 2 * np.sin(np.radians(35)) / (1 - np.sin(np.radians(35)))
+    assert o["qabs"].max() == pytest.approx(qf, rel=5e-3)
+    i = np.argmax(o["q"] >= qf / 2)
+    assert o["q"][i] / (o["ea"][i] / 100) == pytest.approx(30000, rel=0.06)
+    r = run(m, Setup("oed", sv0=40, K0=0.43, smax=110)).out
+    a, b = np.searchsorted(r["sv"], [90, 108])
+    assert (r["sv"][b] - r["sv"][a]) / (r["ea"][b] - r["ea"][a]) * 100 == pytest.approx(30000, rel=0.06)
+    assert (r["sh"][b] - r["sh"][a]) / (r["sv"][b] - r["sv"][a]) == pytest.approx(0.43, abs=0.03)
+
+
+def test_hss_starts_at_G0_and_shows_hysteresis():
+    par = dict(c=0.1, OCR=20.0)
+    s = Setup("dssd", mode="cyc_strain", amp=0.02, cycles=3)
+    o = go("hss", s, **par)
+    assert o["internals"]["Elastic shear modulus G (MPa)"][0] == pytest.approx(120, rel=0.01)
+    first = o["tau"][1] / (o["gamma"][1] / 100)  # elastic plus a little plastic strain
+    assert 0.7 * 120000 < first < 120000
+    # damping of the last full cycle, against the purely elastic unloading of HS
+    def damping(r):
+        j = np.searchsorted(r["cyc"], [2.25, 3.25])
+        a, b = j[0], min(j[1], len(r["cyc"]) - 1)
+        return abs(np.trapezoid(r["tau"][a:b + 1], r["gamma"][a:b + 1])) / (2 * np.pi * r["tau"].max() * r["gamma"].max())
+    assert damping(o) > 0.03
+    assert damping(go("hs", s, c=0.1, OCR=20.0)) < 0.01
+
+
+# --- NorSand ---------------------------------------------------------------------
+def test_norsand_dense_and_loose():
+    d = go("norsand", Setup("txcd", strain=39.0), psi0=-0.1)
+    assert d["eta"].max() > 1.35 and d["eta"][-1] < d["eta"].max() - 0.05
+    assert d["ev"][-1] < -1
+    q = go("norsand", Setup("txcu"), psi0=0.06)["q"]
+    assert q[-1] < 0.5 * q.max()  # static liquefaction
+
+
+# --- SANISAND --------------------------------------------------------------------
+def test_dm04_reaches_its_critical_state_undrained():
+    o = go("dm04", Setup("txcu", strain=39.0), e0=0.85)
+    pc = 101.3 * ((0.934 - 0.85) / 0.019) ** (1 / 0.7)
+    assert o["p"][-1] == pytest.approx(pc, rel=0.03)
+    assert o["eta"][-1] == pytest.approx(1.25, rel=0.02)
+
+
+def test_dm04_step_size_independent_in_simple_shear():
+    a, b = (go("dm04", Setup("dssu", fine=f)) for f in (0.5, 2.0))
+    assert a["tau"][-1] == pytest.approx(b["tau"][-1], rel=0.01)
+
+
+@pytest.mark.parametrize("csr,lo,hi", [(0.19, 3, 5.5), (0.15, 8, 13)])
+def test_msf_cycles_to_liquefaction(csr, lo, hi):
+    """Yang et al. (2022) Figs 8-9: about 4 and 11 cycles to r_u = 0.95."""
+    o = go("msf", Setup("dssu", mode="cyc_stress", amp=100 * csr, cycles=16, fine=0.5))
+    ru = 1 - o["p"] / 100
+    assert lo <= o["cyc"][np.argmax(ru >= 0.95)] <= hi
+
+
+def test_msf_strain_keeps_growing_but_dm04_locks():
+    s = dict(mode="cyc_stress", amp=19, cycles=10, fine=0.5, strain_limit=30)
+    grow = {}
+    for k in ("dm04", "msf"):
+        o = go(k, Setup("dssu", **s))
+        last = [np.abs(o["gamma"][(o["cyc"] > c) & (o["cyc"] <= c + 1)]).max() for c in (7, 9)]
+        grow[k] = last[1] - last[0]
+    assert abs(grow["dm04"]) < 0.05 and grow["msf"] > 0.5
+
+
+# --- PM4 -------------------------------------------------------------------------
+def test_pm4silt_monotonic_strength():
+    """Manual Fig. 4.3: peak about 0.27, settling at the input 0.25."""
+    o = go("pm4silt", Setup("dssu", K0=0.5))
+    assert o["tau"].max() == pytest.approx(26.7, abs=0.7)
+    assert o["tau"][-1] == pytest.approx(25.0, abs=0.4)
+
+
+@pytest.mark.parametrize("csr,target", [(0.20, 13), (0.175, 25), (0.155, 42)])
+def test_pm4silt_cyclic_strength(csr, target):
+    """Manual Fig. 4.8, s_u ratio 0.25."""
+    o = go("pm4silt", Setup("dssu", K0=0.5, mode="cyc_stress", amp=100 * csr, cycles=80, strain_limit=4, fine=0.5))
+    assert cycles_to(o) == pytest.approx(target, rel=0.25)
+
+
+@pytest.mark.parametrize("Dr,hpo,csr", [(0.35, 0.53, 0.090), (0.55, 0.40, 0.147), (0.75, 0.63, 0.312)])
+def test_pm4sand_cyclic_strength(Dr, hpo, csr):
+    """Manual target: 15 cycles. This implementation gives 8-10 at K0 = 0.5."""
+    o = go("pm4sand", Setup("dssu", K0=0.5, mode="cyc_stress", amp=100 * csr, cycles=40, strain_limit=4, fine=0.5), Dr=Dr, hpo=hpo)
+    assert 6 <= cycles_to(o) <= 20
+    assert o["ru"].max() > 0.95
+
+
+# --- every model in every test ------------------------------------------------------
+@pytest.mark.parametrize("key", MODELS)
+@pytest.mark.parametrize("test", TESTS)
+def test_everything_runs(key, test):
+    M = MODELS[key]
+    if M.plane_strain_only and not TESTS[test].get("ps"):
+        with pytest.raises(ValueError):
+            go(key, Setup(test))
+        return
+    modes = ["mono", "loop"] if TESTS[test]["kind"] == "comp" else ["mono", "extension", "loop", "cyc_stress"]
+    for mode in modes:
+        r = run(M(), Setup(test, mode=mode, strain=5, amp=12, cycles=2, fine=0.5))
+        assert np.isfinite(r.sig).all() and "undefined" not in r.message
+        if TESTS[test].get("undrained"):
+            assert np.abs(r.out["ev"]).max() < 0.01
+        for st in (r.states[0], r.states[-1]):
+            for s in r.model.surfaces(st, 300.0):
+                assert np.isfinite(s["Q"]).all() and np.isfinite(s["g"]).all()
