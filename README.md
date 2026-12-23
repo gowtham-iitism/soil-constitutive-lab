@@ -2,7 +2,9 @@
 
 An interactive teaching tool for constitutive modelling of soils. Pick a model and a laboratory test, and watch the stress point move through stress, strain and state space while the yield, bounding, dilatancy and critical state surfaces move with it.
 
-## Start
+**[Open the live app](https://soil-constitutive-models-iitism.streamlit.app/)** in your browser. There is nothing to install. If it is asleep, wake it with the button on the page.
+
+## Run it on your own computer
 
 **Windows:** double-click `start_windows.bat`.
 
