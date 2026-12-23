@@ -23,7 +23,7 @@ streamlit run app.py
 | Critical state | Modified Cam Clay, NorSand |
 | Double hardening | Hardening Soil, HS-Small |
 | Bounding surface | SANISAND (Dafalias & Manzari 2004), SANISAND-MSf (Yang, Taiebat & Dafalias 2022) |
-| Earthquake engineering | PM4Sand (version 3), PM4Silt (version 1) |
+| Earthquake engineering | PM4Sand (version 3.1 form), PM4Silt (version 1) |
 
 ## Tests
 
@@ -44,14 +44,14 @@ Compression is positive, stresses are effective and in kPa, y is vertical. θ = 
 
 ## How far to trust it
 
-Run the checks with `pip install pytest` and `python -m pytest -q`. They compare the models with closed-form strengths, the exact undrained Cam Clay solution, Hardening Soil reference moduli, published SANISAND-MSf cycle counts and the PM4Silt manual's curves.
+Run the checks with `pip install pytest` and `python -m pytest -q`. They compare the models with closed-form strengths, the exact undrained Cam Clay solution, Hardening Soil reference moduli, published SANISAND-MSf cycle counts and the cyclic strengths in the PM4Sand and PM4Silt manuals.
 
 Known gaps:
 
-* **PM4Sand** reaches 3% strain in about 8 to 10 cycles where the manual's calibration targets 15 (K₀ = 0.5), so it is somewhat weak in cyclic loading. The rule used for C_DR is not in the manual's parameter table.
-* **PM4Silt** matches the manual at sᵤ/σ′vc = 0.25. At 0.50 and 0.75 it needs fewer cycles than the manual shows, down to about a quarter of the published number. φ′max = 45° is an assumption.
-* **HS-Small** uses a scalar strain history in place of Benz's tensor, and its small-strain hardening factor has not been checked against the source.
-* **Hardening Soil:** E₅₀ is matched when the cap is inactive. With OCR = 1 the cap adds strain and the measured E₅₀ is about 12% lower.
+* **PM4Sand** follows the manual's cyclic strengths closely: 3% strain in about 15, 15 and 13 to 14 cycles at D_R = 35, 55 and 75%, against a target of 15 (K₀ = 0.5). The version 3.1 changes and the C_DR rule were taken from the open-source OpenSees model, not from the version 3.1 manual, which was not available.
+* **PM4Silt** matches the manual at sᵤ/σ′vc = 0.25. At 0.50 it needs about 65 to 85% of the manual's cycles and at 0.75 about 40 to 75%, so it is on the weak side for strong silts. The equations agree with the OpenSees model and the step size is not the cause; the reason is not known. φ′max = 60° also comes from OpenSees, since the manual gives no value.
+* **HS-Small** uses a scalar strain history in place of Benz's tensor, and its small-strain hardening factor is written from memory and has not been checked against Benz's thesis.
+* **Hardening Soil:** E₅₀ is matched from OCR = 2 upwards. With OCR = 1 the cap yields too and adds strain, so the measured E₅₀ is about 12% lower. This follows from the model's equations and has been left as it is.
 * PM4Sand and PM4Silt are plane strain only, so triaxial tests are not offered for them.
 
 These are single-element teaching implementations of published equations, not the authors' own codes. **Do not use them for design.**

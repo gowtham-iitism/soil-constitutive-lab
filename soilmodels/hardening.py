@@ -60,6 +60,7 @@ class HardeningSoil(Model):
                  r"E_{50}=E_{50}^{ref}\left(\frac{c\cos\varphi+\sigma_3'\sin\varphi}{c\cos\varphi+p^{ref}\sin\varphi}\right)^m", r"\sin\psi_m=\frac{\sin\varphi_m-\sin\varphi_{cv}}{1-\sin\varphi_m\sin\varphi_{cv}}"]
     notes = ["Load–unload–reload in drained triaxial shows E₅₀ on loading and the stiffer Eᵤᵣ in the loop.",
              "Follow which surface is active: compression tests push the cap, triaxial shear opens the shear surface.",
+             "E₅₀ belongs to the shear surface alone. At OCR = 1 the cap yields as well and adds strain, so the E₅₀ read off the curve is about 12% below the input; from OCR = 2 upwards the two agree.",
              "α and the cap modulus are found automatically so that the oedometer test returns your E_oed and K₀ⁿᶜ."]
     refs = ["Schanz, Vermeer & Bonnier (1999)"]
     params = [P("E50", "E₅₀ʳᵉᶠ (kPa)", 30000.0, 1000, 3e5, 1000), P("Eoed", "E_oedʳᵉᶠ (kPa)", 30000.0, 1000, 3e5, 1000), P("Eur", "Eᵤᵣʳᵉᶠ (kPa)", 90000.0, 3000, 1e6, 5000),

@@ -27,5 +27,5 @@ LESSONS = [
     dict(title="PM4Sand: loose against dense at one CSR", look="Same cyclic stress ratio, Dr 35% and 75%. Watch the back-stress cone, the pore pressure ratio and the strain per cycle.",
          runs=[("Dr = 35%", "pm4sand", dict(Dr=0.35, hpo=0.53)), ("Dr = 75%", "pm4sand", dict(Dr=0.75, hpo=0.63))], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=15.0, cycles=15, strain_limit=6.0)),
     dict(title="Sand-like against clay-like cyclic behaviour", look="PM4Sand reaches a pore pressure ratio near 1 and banana-shaped loops. PM4Silt stops at a residual effective stress and keeps rounder loops.",
-         runs=[("PM4Sand", "pm4sand", {}), ("PM4Silt", "pm4silt", {})], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=17.5, cycles=25, strain_limit=6.0)),
+         runs=[("PM4Sand", "pm4sand", {}), ("PM4Silt", "pm4silt", {})], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=19.0, cycles=25, strain_limit=5.0)),
 ]

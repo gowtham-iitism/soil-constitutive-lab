@@ -158,10 +158,22 @@ def test_pm4silt_cyclic_strength(csr, target):
 
 @pytest.mark.parametrize("Dr,hpo,csr", [(0.35, 0.53, 0.090), (0.55, 0.40, 0.147), (0.75, 0.63, 0.312)])
 def test_pm4sand_cyclic_strength(Dr, hpo, csr):
-    """Manual target: 15 cycles. This implementation gives 8-10 at K0 = 0.5."""
+    """Manual target: 3% strain in 15 cycles at K0 = 0.5."""
     o = go("pm4sand", Setup("dssu", K0=0.5, mode="cyc_stress", amp=100 * csr, cycles=40, strain_limit=4, fine=0.5), Dr=Dr, hpo=hpo)
-    assert 6 <= cycles_to(o) <= 20
+    assert cycles_to(o) == pytest.approx(15, rel=0.2)
     assert o["ru"].max() > 0.95
+
+
+def test_pm4sand_K0_effect():
+    """Manual Fig. 4.11: about 27 cycles at K0 = 0.8 for Dr = 55%."""
+    o = go("pm4sand", Setup("dssu", K0=0.8, mode="cyc_stress", amp=14.7, cycles=40, strain_limit=4, fine=0.5), Dr=0.55, hpo=0.40)
+    assert cycles_to(o) == pytest.approx(27, rel=0.15)
+
+
+def test_pm4sand_step_size():
+    """Halving the step must not change the cycle count much."""
+    n = [cycles_to(go("pm4sand", Setup("dssu", K0=0.5, mode="cyc_stress", amp=9.0, cycles=30, strain_limit=4, fine=f), Dr=0.35, hpo=0.53)) for f in (0.5, 1.0)]
+    assert n[0] == pytest.approx(n[1], rel=0.08)
 
 
 # --- every model in every test ------------------------------------------------------
