@@ -81,6 +81,9 @@ def events(r):
     if cyclic and x.max() >= 3:
         i = int(np.argmax(x >= 3))
         ev.append((i, "3% strain", f"Shear or axial strain reaches 3% after {o['cyc'][i]:.1f} cycles."))
+    if r.after is not None and r.after.any():
+        i = int(np.argmax(r.after >= 1))
+        ev.append((i, "Reconsolidation", f"The shear strain is back at zero and water drains. The volume falls by {o['ev'][-1]:.2f}%."))
     if not comp and not cyclic and "psi" in o and abs(o["psi"][-1]) < 0.006 and abs(o["psi"][0]) > 0.012:
         i = int(np.argmax(np.abs(o["psi"]) < 0.006))
         ev.append((i, "Near critical state", "The state parameter is almost zero."))
@@ -127,7 +130,7 @@ def payload(r, label):
         G[0] = G[1]
         data["G"], data["g_abs"] = _sig(G[keep]), _sig(np.maximum(np.abs(o["gamma"]) if dss else np.sqrt(3) * o["eq"], 1e-5)[keep])
     if r.setup.mode.startswith("cyc"):
-        prog = o["cyc"]
+        prog = o["cyc"] + r.after * max(1.0, 0.15 * o["cyc"][-1])
     else:
         z = o["sv"] if comp else sx
         prog = np.cumsum(np.abs(np.diff(z, prepend=z[0])))
@@ -144,7 +147,7 @@ def payload(r, label):
     }
 
 
-def _views(kind, undrained, cyclic, runs):
+def _views(kind, undrained, cyclic, runs, recon=False):
     has = lambda k: any(k in r["data"] for r in runs)  # noqa: E731
     main = {"dss": ("gamma", "tau"), "comp": ("ea", "sv")}.get(kind, ("ea", "q"))
     v = [dict(id="s3d", title="Principal stress space (3D)", kind="3d"), dict(id="pq", title="Stress path: p′–q", kind="xy", x="p", y="q", surf="pq"),
@@ -170,6 +173,9 @@ def _views(kind, undrained, cyclic, runs):
     v += [dict(id=f"i{j}", title=f"{n}", kind="xy", x="cyc" if cyclic else x, y=n, internal=True) for j, n in enumerate(names)]
     if cyclic:
         d = ["s3d", "ratio" if kind == "dss" else "pq", "ss", "svt" if kind == "dss" else "pi", "nru" if undrained else "nev", "nx"]
+        if recon:
+            v.append(dict(id="rec", title="Settlement: σ′ᵥ–εᵥ", kind="xy", x="sv", y="ev"))
+            d[1] = "rec"
     elif kind == "comp":
         d = ["s3d", "pq", "ep", "ss", "pi", "i0" if names else "eta"]
     else:
@@ -182,7 +188,7 @@ def build(results, labels, title, dark=False):
     runs = [payload(r, lab) for r, lab in zip(results, labels)]
     s = results[0].setup
     t = TESTS[s.test]
-    views, default = _views(t["kind"], bool(t.get("undrained")), s.mode.startswith("cyc"), runs)
+    views, default = _views(t["kind"], bool(t.get("undrained")), s.mode.startswith("cyc"), runs, s.mode == "cyc_recon")
     tables = [r.pop("table") for r in runs]
     doc = json.dumps(dict(title=title, runs=runs, views=views, default=default, labels={**QUANT, "G": "Secant shear modulus G (MPa)", "g_abs": "Shear strain γ (%)"},
                           progress="cycles" if s.mode.startswith("cyc") else ("σ′ᵥ" if t["kind"] == "comp" else "strain")), separators=(",", ":"), ensure_ascii=False)

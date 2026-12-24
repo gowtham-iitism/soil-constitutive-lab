@@ -23,11 +23,11 @@ streamlit run app.py
 | Critical state | Modified Cam Clay, NorSand |
 | Double hardening | Hardening Soil, HS-Small |
 | Bounding surface | SANISAND (Dafalias & Manzari 2004), SANISAND-MSf (Yang, Taiebat & Dafalias 2022) |
-| Earthquake engineering | PM4Sand (version 3.3, plane strain), PM4Sand3D (version 1, also triaxial), PM4Silt (version 1, plane strain) |
+| Earthquake engineering | PM4Sand (version 3.3, plane strain), PM4Sand3D (version 1, also triaxial), PM4Silt (version 2.1, plane strain) |
 
 ## Tests
 
-Triaxial, plane strain and direct simple shear (each drained or undrained), true triaxial at constant p′ and b, isotropic compression and oedometer. Loading can be monotonic, reversed, load–unload–reload, or cyclic under stress or strain control.
+Triaxial, plane strain and direct simple shear (each drained or undrained), true triaxial at constant p′ and b, isotropic compression and oedometer. Loading can be monotonic, reversed, load–unload–reload, or cyclic under stress or strain control. In undrained simple shear, a cyclic test can be followed by reconsolidation.
 
 ## In class
 
@@ -54,10 +54,13 @@ Known gaps:
   * Cyclic simple shear takes about 20 and 18 cycles at D_R = 35 and 55%, against 15. At 75% it takes only 9; h_po = 0.40 in place of the manual's 0.15 brings it back to 15.
   * The manual does not say how the starting point of loading changes when a back-stress component passes through zero. The rule used was chosen because it follows the manual's cyclic figures.
   * The factors B and C of the flow rule are printed with a sign that does not agree with the manual's own Lode function. The printed sign is used, because only it reproduces the manual's figures. It makes no difference in triaxial tests.
-* **PM4Silt** matches the manual at sᵤ/σ′vc = 0.25. At 0.50 it needs about 65 to 85% of the manual's cycles and at 0.75 about 40 to 75%, so it is on the weak side for strong silts. The equations agree with the OpenSees model and the step size is not the cause; the reason is not known. φ′max = 60° also comes from OpenSees, since the manual gives no value.
+* **PM4Silt** follows the version 2.1 manual (Boulanger & Ziotopoulou 2023, revised 2024), including the post-shaking strength factor and reconsolidation. Undrained and drained strengths agree within a few percent.
+  * With the manual's inputs it mostly takes within about 15% of the manual's cycles to 3% strain at sᵤ/σ′vc = 0.25 and 0.50. At 0.75 without static shear it takes about 30% fewer; the reason is not known. That is a few percent in cyclic strength.
+  * Settlement after shaking is within about 20% of the manual at the default C_GC = 2 and up to about 25% larger at C_GC = 4. With F_su the strength falls to the right level, but at a smaller strain than in the manual.
+  * φ′max = 60° comes from OpenSees, since the manual gives no value.
 * **HS-Small** follows Benz's thesis (2007): the tensorial strain history, the doubled threshold strain, the hardening factor and the contraction rule. In drained triaxial tests on his dense Hostun sand the secant shear modulus stays within about 16% of the Santos & Correia curve up to a shear strain of 0.13%. On his loose sand it falls up to about a third below the curve near 0.03%. The measured E₅₀ is about 4 to 12% above the input, because the internal parameters are found without the small-strain stiffness. Only the Mohr–Coulomb version is included.
 * **Hardening Soil:** the internal parameters are solved for so that normally consolidated soil returns the input E₅₀, E_oed and K₀ⁿᶜ. For eight soils tabulated by Benz (2007), all three come back within about 3%. The internal stiffness E_i is within 8% of his value for six of them. For the two with the most cohesion it is higher, by 13% and 66%; the reason is not known. Some parameter sets cannot be met, and the app then shows a warning.
-* PM4Sand and PM4Silt are plane strain only. For triaxial tests on sand, choose PM4Sand3D.
+* PM4Sand and PM4Silt are plane strain only, as in their manuals. Only PM4Silt has the softer moduli after shaking, so the other models settle less in the reconsolidation test. For triaxial tests on sand, choose PM4Sand3D.
 
 These are single-element teaching implementations of published equations, not the authors' own codes. **Do not use them for design.**
 

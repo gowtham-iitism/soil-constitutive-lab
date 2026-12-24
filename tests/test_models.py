@@ -194,18 +194,51 @@ def test_msf_strain_keeps_growing_but_dm04_locks():
 
 
 # --- PM4 -------------------------------------------------------------------------
-def test_pm4silt_monotonic_strength():
-    """Manual Fig. 4.3: peak about 0.27, settling at the input 0.25."""
-    o = go("pm4silt", Setup("dssu", K0=0.5))
-    assert o["tau"].max() == pytest.approx(26.7, abs=0.7)
-    assert o["tau"][-1] == pytest.approx(25.0, abs=0.4)
+SILT = {0.25: dict(Go=500, hpo=20), 0.50: dict(Go=660, hpo=50), 0.75: dict(Go=780, hpo=80)}
+SILT_K0 = {0.25: 0.5, 0.50: 0.75, 0.75: 1.0}
 
 
-@pytest.mark.parametrize("csr,target", [(0.20, 13), (0.175, 25), (0.155, 42)])
-def test_pm4silt_cyclic_strength(csr, target):
-    """Manual Fig. 4.8, s_u ratio 0.25."""
-    o = go("pm4silt", Setup("dssu", K0=0.5, mode="cyc_stress", amp=100 * csr, cycles=80, strain_limit=4, fine=0.5))
-    assert cycles_to(o) == pytest.approx(target, rel=0.25)
+@pytest.mark.parametrize("su,nbw,peak", [(0.25, 0.8, 0.268), (0.25, 0.5, 0.307), (0.25, 0.2, 0.352), (0.50, 0.8, 0.50), (0.75, 0.8, 0.75)])
+def test_pm4silt_undrained_strength(su, nbw, peak):
+    """Version 2.1 manual, Figs. 4.2 and 4.3: peak, then the input strength."""
+    o = go("pm4silt", Setup("dssu", K0=SILT_K0[su], strain=20, fine=0.5), su=su, nbw=nbw, **SILT[su])
+    assert o["tau"].max() / 100 == pytest.approx(peak, rel=0.02)
+    assert o["tau"][-1] / 100 == pytest.approx(su, rel=0.02)
+
+
+@pytest.mark.parametrize("su,mid,end,ev", [(0.25, 0.35, 0.39, 1.22), (0.50, 0.505, 0.505, 0.02), (0.75, 0.57, 0.55, -0.75)])
+def test_pm4silt_drained(su, mid, end, ev):
+    """Fig. 4.14: strength at 10 and 20% strain and volume change, with the
+    vertical stress really held constant."""
+    o = go("pm4silt", Setup("dssd", K0=SILT_K0[su], strain=20, fine=0.5), su=su, **SILT[su])
+    assert np.interp(10, o["gamma"], o["tau"]) / 100 == pytest.approx(mid, rel=0.04)
+    assert o["tau"][-1] / 100 == pytest.approx(end, rel=0.04)
+    assert o["ev"][-1] == pytest.approx(ev, abs=0.12)
+    assert o["sv"].min() > 98
+
+
+@pytest.mark.parametrize("su,csr,target,tol", [(0.25, 0.20, 13, 0.15), (0.25, 0.157, 40, 0.15), (0.50, 0.35, 12, 0.2), (0.50, 0.275, 48, 0.2), (0.75, 0.4725, 13, 0.35)])
+def test_pm4silt_cyclic_strength(su, csr, target, tol):
+    """Fig. 4.8, 1 atm. The strong silt is on the weak side."""
+    o = go("pm4silt", Setup("dssu", K0=SILT_K0[su], mode="cyc_stress", amp=100 * csr, cycles=80, strain_limit=4, fine=0.5), su=su, **SILT[su])
+    assert cycles_to(o) == pytest.approx(target, rel=tol)
+
+
+@pytest.mark.parametrize("CGC,ev", [(1.0, 0.47), (2.0, 0.70), (4.0, 1.01)])
+def test_pm4silt_reconsolidation(CGC, ev):
+    """Fig. 4.16: settlement after cycles to 3% strain at CSR = 0.20."""
+    r = run(MODELS["pm4silt"](CGC=CGC, **SILT[0.25]), Setup("dssu", K0=0.5, mode="cyc_recon", amp=20, cycles=40, strain_limit=3, fine=0.5))
+    assert not r.message and abs(r.out["gamma"][-1]) < 1e-3
+    assert r.out["sv"][-1] == pytest.approx(100, abs=0.1)
+    assert r.out["ev"][-1] == pytest.approx(ev, rel=0.3)
+
+
+@pytest.mark.parametrize("Fsu", [0.8, 0.5, 0.2])
+def test_pm4silt_strength_loss(Fsu):
+    """Fig. 4.4: s_u until halfway, F_su times s_u in the end."""
+    o = go("pm4silt", Setup("dssu", K0=0.5, strain=20, fine=0.5), Fsu=Fsu)
+    assert np.interp(9.9, o["gamma"], o["tau"]) == pytest.approx(25, rel=0.02)
+    assert o["tau"][-1] == pytest.approx(25 * Fsu, abs=1.0)
 
 
 @pytest.mark.parametrize("Dr,hpo,csr", [(0.35, 0.52, 0.090), (0.55, 0.40, 0.147), (0.75, 0.62, 0.312)])
@@ -310,3 +343,9 @@ def test_everything_runs(key, test):
         for st in (r.states[0], r.states[-1]):
             for s in r.model.surfaces(st, 300.0):
                 assert np.isfinite(s["Q"]).all() and np.isfinite(s["g"]).all()
+
+@pytest.mark.parametrize("key", MODELS)
+def test_reconsolidation_completes(key):
+    r = run(MODELS[key](), Setup("dssu", K0=0.5, mode="cyc_recon", amp=12, cycles=3, fine=0.5))
+    assert not r.message and r.out["ev"][-1] > -1e-3
+    assert r.out["sv"][-1] == pytest.approx(100, abs=0.1)

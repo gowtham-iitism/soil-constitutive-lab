@@ -102,6 +102,9 @@ class Model:
     def post(self, st, deps):
         pass
 
+    def after_shaking(self, st):
+        """Called when a cyclic test ends and reconsolidation begins."""
+
     def look_ahead(self, st, deps):
         """Prepare a stiffness that depends on the coming strain increment.
         Return True if it changed enough to predict the increment again."""

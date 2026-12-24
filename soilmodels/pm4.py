@@ -1,7 +1,7 @@
-"""PM4Sand (version 3.3), PM4Sand3D (version 1) and PM4Silt (version 1).
+"""PM4Sand (version 3.3), PM4Sand3D (version 1) and PM4Silt (version 2.1).
 
 Equations follow the UC Davis manuals UCD/CGM-23/01, UCD/CGM-26/01 and
-UCD/CGM-18/01. Where the PM4Silt manual gives no value, the open-source
+UCD/CGM-23/02. Where the PM4Silt manual gives no value, the open-source
 OpenSees implementation by L. Chen and P. Arduino was used as the reference;
 no code was copied.
 
@@ -37,8 +37,7 @@ class _PM4(Model):
     cone = True
     deta = 0.01
     pref_step = 2.0
-    sand = False  # PM4Sand rules: low-pressure limits, no negative plastic modulus
-    soften = True  # K_p < 0 outside the bounding surface
+    sand = False  # PM4Sand rules at low pressure
     ng = 0.0
     CD = 0.1
     floor = PA / 200
@@ -55,14 +54,18 @@ class _PM4(Model):
         r = s2(sig0) / p
         z = np.zeros(4)
         self.floor = max(p / 200, PA / 200)
+        self.csr0 = 1.0
         self.prepare(p, sig0[1])
         # ain: true reversal point, app: apparent one, ainp: the previous apparent one
         a0 = self.start_back(p, r)
         k = dict(a=r, ain=a0, app=a0, ainp=a0, z=z, zin=z, zcum=0.0, zpk=self.zmax / 1e5, pzp=p / 100, zxp=self.zmax * p / 50, amin=a0, amax=a0, turned=False)
+        self.csr0 = self.csr(State(sig0, np.zeros(4), self.e0, self.e0, k), self.pp(sig0))
         return self.e0, k
 
     def start_back(self, p, r):
-        return r
+        """Start no higher than 0.9 M^b, or shearing could not begin."""
+        top = 0.9 * self.ratios(p, self.e0)[1] * self.kr
+        return r * min(1.0, top / max(norm(r), 1e-12))
 
     @property
     def width(self):
@@ -81,8 +84,12 @@ class _PM4(Model):
     def flow_dev(self, n, g, p, e):
         return n
 
+    def void(self, st):
+        """Void ratio used to find the state."""
+        return st.e
+
     def csr(self, st, p):
-        Mb = self.ratios(p, st.e)[1]
+        Mb = self.ratios(p, self.void(st))[1]
         return 1 - 0.5 * min(SQ2 * norm(s2(st.sig)) / p / Mb, 1.0) ** 4
 
     def moduli(self, st):
@@ -122,8 +129,8 @@ class _PM4(Model):
         a, m, z = k["a"], q["m"], k["z"]
         k = self.during(a, k, n)
         kr, zs = self.kr, self.zs
-        xi, Mb, Md = self.ratios(p, st.e)
-        g = self.shape(n, p, st.e)
+        xi, Mb, Md = self.ratios(p, self.void(st))
+        g = self.shape(n, p, self.void(st))
         Mb, Md = g * Mb, g * Md
         gn = g ** -self.ng if g != 1 else 1.0
         zmax, zcum, zpk = self.zmax, k["zcum"], k["zpk"]
@@ -140,13 +147,13 @@ class _PM4(Model):
         Cp2 = mac(k["pzp"] - p) / (mac(k["pzp"] - p) + self.pzp_ref)
         Cka = 1 + self.Ckaf / (1 + (2.5 * xtrue) ** 2) * Cp2 * Cz1
         den = (np.exp(xin) - 1 + ho / 200) * (1 + SQ2 * zs * zpk / zmax * mac(xb) * np.sqrt(max(1 - Cz2, 0)))
-        side, dist = (np.sign(xb) if self.soften else float(xb > 0)), max(abs(xb), 1e-8)
+        side, dist = float(xb > 0), max(abs(xb), 1e-8)
         if self.near:
             side, dist = 1.0, max(xb, self.near)
         Kp = G * ho * gn * side * np.sqrt(dist) / den * Cka * crev
         # dilatancy
         Czin1 = 1 - np.exp(-2 * abs(k["zin"] @ n - zn) / zmax)
-        Crot1 = 1 + SQ2 * mac(-zn) / zmax * (1 - Czin1)
+        Crot1 = 1 + SQ2 * mac(-zn) / zmax * (1 - Czin1) if self.sand or xi <= 0 else 1.0
         adR = (Md / Crot1 - m) * kr
         Cpmin = self.cpmin(p)
         if adR - an < 0:
@@ -168,7 +175,7 @@ class _PM4(Model):
             D = self.contraction(Adc, (xin + Cin) ** 2, mac(ad - an), xb, xi, p)
         D = self.low_p(D, p, Mb, Md)
         nf = n - self.vol * (an + m * kr) / self.nd
-        rdev = self.flow_dev(n, g, p, st.e)
+        rdev = self.flow_dev(n, g, p, self.void(st))
         rr = rdev + self.vol * D / self.nd
         xs = max(xb, self.near) if self.near else xb if abs(xb) > 1e-4 else 1e-4
         da = Kp / (p * xs) * (ab * n - a)
@@ -201,7 +208,7 @@ class _PM4(Model):
     def correct(self, st, active):
         p = max(self.pmean(st.sig), self.floor)
         s = self.sdev(st.sig)
-        if active and not self.soften:
+        if active:
             self.hold(st, p)
         st.sig = s + p * I2
         st.k = {**st.k, "a": self.sdev(st.k["a"])}
@@ -213,22 +220,22 @@ class _PM4(Model):
     def hold(self, st, p):
         """Keep the cone inside the greater of the bounding and dilatancy
         surfaces, which shrink towards critical state while K_p = 0."""
-        _, Mb, Md = self.ratios(p, st.e)
+        _, Mb, Md = self.ratios(p, self.void(st))
         a = st.k["a"]
         size = norm(a)
         if size > 0:
-            top = (max(Mb, Md) * self.shape(a / size, p, st.e) - self.p["m"]) * self.kr
+            top = (max(Mb, Md) * self.shape(a / size, p, self.void(st)) - self.p["m"]) * self.kr
             if size > top:
                 st.k = {**st.k, "a": a * top / size}
 
     def surfaces(self, st, pmax):
-        xi, Mb, Md = self.ratios(self.pp(st.sig), st.e)
+        xi, Mb, Md = self.ratios(self.pp(st.sig), self.void(st))
         P_ = np.linspace(0, pmax, 8)
         c = np.sqrt(3) / 2  # M is defined on (s1 - s3)/p, the plots use q = sqrt(3 J2)
         return [surface("yield", "Yield cone", P_, c * self.p["m"] * P_, None, st.k["a"]), surface("bounding", "Bounding surface", P_, c * Mb * P_), surface("dilatancy", "Dilatancy surface", P_, c * Md * P_), surface("critical", "Critical state surface", P_, c * self.M * P_)]
 
     def internals(self, st):
-        xi, Mb, Md = self.ratios(self.pp(st.sig), st.e)
+        xi, Mb, Md = self.ratios(self.pp(st.sig), self.void(st))
         return {self.state_label: xi, "Bounding ratio Mᵇ": Mb, "Dilatancy ratio Mᵈ": Md, "Fabric magnitude |z|/√2": norm(st.k["z"]) / self.zs, "Cumulative fabric z_cum": st.k["zcum"]}
 
 
@@ -249,7 +256,7 @@ class PM4Sand(_PM4):
               P("Q", "Bolton Q", 10.0, 5, 12, 0.5, group="Advanced"), P("R", "Bolton R", 1.5, 0.5, 3, 0.1, group="Advanced"), P("cz", "c_z", 250.0, 10, 1000, 10, group="Advanced"),
               P("CGD", "C_GD", 2.0, 1, 10, 0.5, group="Advanced"), P("m", "Yield cone size m", 0.01, 0.005, 0.05, 0.005, group="Advanced")]
     nG = 0.5
-    sand, soften = True, False
+    sand = True
 
     def ratios(self, p, e):
         q = self.p
@@ -278,17 +285,6 @@ class PM4Sand(_PM4):
         self.pmin = max(0.05 * p, 10 * self.floor)  # p_min2 of the manual
         self.pzp_ref = self.floor
         self.cz = q["cz"]
-
-    def init(self, sig0):
-        self.csr0 = 1.0
-        e, k = super().init(sig0)
-        self.csr0 = self.csr(State(sig0, np.zeros(4), e, e, k), self.pp(sig0))
-        return e, k
-
-    def start_back(self, p, r):
-        """Start no higher than 0.9 M^b, or shearing could not begin."""
-        top = 0.9 * self.ratios(p, self.e0)[1] * self.kr
-        return r * min(1.0, top / max(norm(r), 1e-12))
 
     def hp(self, xi):
         return self.p["hpo"] * np.exp(-0.7 + 7.0 * max(0.5 - xi, 0) ** 2)
@@ -368,7 +364,7 @@ class PM4Sand3D(PM4Sand):
         size = norm(s)
         if size < 1e-9:
             return 1.0
-        xi, Mb, Md = self.ratios(p, st.e)
+        xi, Mb, Md = self.ratios(p, self.void(st))
         top = (Mb if xi < 0 else Md) * self.shape(s / size, p, st.e)
         return 1 - 0.5 * min(size / p / self.kr / top, 1.0) ** 4
 
@@ -400,7 +396,7 @@ class PM4Sand3D(PM4Sand):
 
     def surfaces(self, st, pmax):
         p = self.pp(st.sig)
-        xi, Mb, Md = self.ratios(p, st.e)
+        xi, Mb, Md = self.ratios(p, self.void(st))
         c4 = self._c(p, st.e) ** 4
         g = (2 * c4 / (1 + c4 - (1 - c4) * C3)) ** 0.25
         P_ = np.linspace(0, pmax, 8)
@@ -418,16 +414,24 @@ class PM4Silt(_PM4):
              "Cyclic softening develops with p′ staying above a floor, so loops stay wider than in liquefied sand.")
     equations = [r"\xi=e-\Gamma+\lambda\ln p,\quad p_{cs}=2s_u/M", r"M^b=Me^{-n^{b,wet}\xi/\lambda}\ (\xi\ge0),\quad M^b=M\left(\frac{1+C_{Mb}}{p/p_{cs}+C_{Mb}}\right)^{n^{b,dry}}(\xi<0)", r"M^d=Me^{n^d\xi/\lambda}",
                  r"D=A_{dc}\left[(\boldsymbol\alpha-\boldsymbol\alpha_{in}):\mathbf n+C_{in}\right]^2\frac{(\boldsymbol\alpha^d-\boldsymbol\alpha):\mathbf n}{(\boldsymbol\alpha^d-\boldsymbol\alpha):\mathbf n+C_D}C_{pmin}"]
-    notes = ["The manual pairs sᵤ/σ′vc = 0.25, 0.50, 0.75 with G₀ = 588, 776, 913 and h_po = 20, 50, 60. This version follows the manual's cyclic strength curve at 0.25. It needs fewer cycles at 0.50 (about 65 to 85% of the manual's) and at 0.75 (about 40 to 75%).",
-             "Monotonic undrained shear should level off at the sᵤ you typed in.",
+    notes = ["Version 2.1. The manual pairs sᵤ/σ′vc = 0.25, 0.50, 0.75 with G₀ = 500, 660, 780, h_po = 20, 50, 80 and K₀ = 0.5, 0.75, 1.0. Change all of them together.",
+             "Checked against the manual's figures: undrained and drained strengths agree within a few percent, and cycles to 3% strain mostly within about 15% at sᵤ/σ′vc = 0.25 and 0.50. At 0.75 without static shear it needs about 30% fewer cycles, which is a few percent in cyclic strength.",
+             "Monotonic undrained shear should level off at the sᵤ you typed in. Set F_su below 1 to cut the strength halfway through the test, as after an earthquake. The strength drops to the right level, but at a smaller strain than in the manual.",
+             "Choose the loading 'Cyclic, then reconsolidate' in undrained simple shear to see the settlement after shaking. C_GC controls how large it is.",
              "Compare with PM4Sand under the same cyclic stress ratio: the pore pressure ratio stays below 1.",
-             "Plane strain only. Teaching implementation, not the authors' DLL; post-shaking terms are left out. Do not use it for design."]
-    refs = ["Boulanger & Ziotopoulou (2018), PM4Silt version 1, UCD/CGM-18/01", "OpenSees PM4Silt material (Chen & Arduino), source of φ′max = 60°"]
-    params = [P("su", "Strength ratio sᵤ/σ′vc", 0.25, 0.1, 2.0, 0.05), P("Go", "Shear modulus coefficient G₀", 588.0, 50, 2000, 10), P("hpo", "Contraction rate h_po", 20.0, 0.1, 500, 1.0),
+             "The manual gives no value for φ′max; 60° is from the OpenSees version and gives the manual's drained peak strength.",
+             "Plane strain only, as in the manual. There is no cap, so do not use it for consolidation settlement or strength gain. Teaching implementation, not the authors' DLL. Do not use it for design."]
+    refs = ["Boulanger & Ziotopoulou (2023, revised 2024), PM4Silt version 2.1, UCD/CGM-23/02", "OpenSees PM4Silt material (Chen & Arduino), source of φ′max = 60°"]
+    params = [P("su", "Strength ratio sᵤ/σ′vc", 0.25, 0.1, 2.0, 0.05), P("Go", "Shear modulus coefficient G₀", 500.0, 50, 2000, 10), P("hpo", "Contraction rate h_po", 20.0, 0.1, 500, 1.0),
               P("nG", "n_G", 0.75, 0.3, 1, 0.05, group="Advanced"), P("ho", "h₀", 0.5, 0.1, 3, 0.05, group="Advanced"), P("e0", "e₀", 0.9, 0.4, 2, 0.05, group="Advanced"), P("lam", "λ", 0.06, 0.01, 0.4, 0.01, group="Advanced"),
               P("phi", "φ′cv (°)", 32.0, 20, 42, 0.5, group="Advanced"), P("phimax", "φ′max (°)", 60.0, 35, 60, 1, "Friction angle limit at p = 0. The manual gives no value; 60° is what the OpenSees version uses.", group="Advanced"), P("nbw", "nᵇ wet", 0.8, 0.01, 1, 0.05, group="Advanced"), P("nbd", "nᵇ dry", 0.5, 0.05, 2, 0.05, group="Advanced"), P("nd", "nᵈ", 0.3, 0, 2, 0.05, group="Advanced"),
               P("Ado", "A_do", 0.8, 0.1, 3, 0.05, group="Advanced"), P("nu", "Poisson's ratio ν", 0.3, 0, 0.45, 0.01, group="Advanced"), P("cz", "c_z", 100.0, 10, 1000, 10, group="Advanced"), P("CGD", "C_GD", 3.0, 1, 10, 0.5, group="Advanced"),
               P("m", "Yield cone size m", 0.01, 0.005, 0.05, 0.005, group="Advanced")]
+
+    params.insert(-1, P("rumax", "r_u,max (0 = default)", 0.0, 0, 0.99, 0.05, "Limit on the excess pore pressure, as a fraction of the starting p′. 0 uses p_min = p_cs/8.", group="Advanced"))
+    params.insert(-1, P("Fsu", "Post-shaking strength factor F_su", 1.0, 0.1, 1.0, 0.1, "Below 1, sᵤ is multiplied by this halfway through a monotonic test, as at the end of shaking.", group="Advanced"))
+    params.insert(-1, P("CGC", "Reconsolidation factor C_GC", 2.0, 1, 10, 0.5, "Larger values give more settlement in the reconsolidation test.", group="Advanced"))
+    near = 0.005  # keeps the loading direction unique in drained shear of loose silt
 
     def prepare(self, p, sv):
         q = self.p
@@ -441,7 +445,29 @@ class PM4Silt(_PM4):
         self.Ce = min(0.5 + 1.2 * mac(rat - 0.25), 1.3)
         self.Ckaf, self.CDR = 4.0, 3.0
         self.cz = q["cz"]
-        self.pmin = self.pzp_ref = max(min(self.pcs / 8, p / 2), PA / 200)
+        self.pmin = self.pzp_ref = max((1 - q["rumax"]) * p / 2 if q["rumax"] else min(self.pcs / 8, p / 2), PA / 200)
+
+    def void(self, st):
+        """F_su moves the critical state line; the same as moving e the other way."""
+        return st.e + st.k.get("shift", 0.0)
+
+    def weaken(self, st):
+        """Post-shaking strength factor (Eq. 89): s_u becomes F_su times s_u."""
+        st.k = {**st.k, "shift": -self.p["lam"] * np.log(self.p["Fsu"])}
+
+    def after_shaking(self, st):
+        """Softer elastic moduli from here on (PostShake = 1)."""
+        st.k = {**st.k, "post": True}
+
+    def moduli(self, st):
+        K, G = super().moduli(st)
+        if st.k.get("post"):  # Eqs. 90 to 93
+            p, z = self.pp(st.sig), st.k["zcum"]
+            Gc = 8 * p / self.p["lam"] / (1 + (self.p["CGC"] - 1) * z / (z + self.zmax))
+            Mcur = SQ2 * norm(s2(st.sig)) / p
+            f = 1 - (1 - Gc / G) * mac(1 - Mcur / self.ratios(p, self.void(st))[2]) ** 0.25
+            K, G = f * K, f * G
+        return K, G
 
     def csl(self, p):
         return self.Gam - self.p["lam"] * np.log(p) if hasattr(self, "Gam") else None
@@ -453,7 +479,7 @@ class PM4Silt(_PM4):
             Mb = self.M * np.exp(-q["nbw"] * x)
         else:
             Mb = self.M * ((1 + self.CMb) / (np.exp(x) + self.CMb)) ** q["nbd"]
-        return x * q["lam"], Mb, min(self.M * np.exp(q["nd"] * x), SQ2)
+        return x * q["lam"], Mb, self.M * np.exp(q["nd"] * x)
 
     def hp(self, xi):
         return self.p["hpo"] * np.exp(-0.7 + 0.2 * mac(3 - xi / self.p["lam"]) ** 2)

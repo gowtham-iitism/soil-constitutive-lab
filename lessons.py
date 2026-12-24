@@ -28,6 +28,8 @@ LESSONS = [
          runs=[("Dr = 35%", "pm4sand", dict(Dr=0.35, hpo=0.52)), ("Dr = 75%", "pm4sand", dict(Dr=0.75, hpo=0.62))], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=15.0, cycles=15, strain_limit=6.0)),
     dict(title="PM4Sand3D: cyclic triaxial test", look="Equal stress cycles in compression and extension. The surfaces are closer in extension (π-plane), so once p′ is low the strain drifts to the extension side, even though the loading is symmetric.",
          runs=[("Dr = 55%", "pm4sand3d", dict(Dr=0.55, hpo=0.20))], setup=dict(test="txcu", mode="cyc_stress", K0=1.0, amp=66.0, cycles=9, strain_limit=6.0)),
+    dict(title="Settlement after shaking: PM4Silt", look="Cycles raise the pore pressure, the shear strain returns to zero, and the water then drains. The larger C_GC is, the more the silt settles. Watch the σ′ᵥ–εᵥ panel at the end.",
+         runs=[("C_GC = 1", "pm4silt", {"CGC": 1.0}), ("C_GC = 2", "pm4silt", {"CGC": 2.0}), ("C_GC = 4", "pm4silt", {"CGC": 4.0})], setup=dict(test="dssu", mode="cyc_recon", K0=0.5, amp=20.0, cycles=30, strain_limit=5.0)),
     dict(title="Sand-like against clay-like cyclic behaviour", look="PM4Sand reaches a pore pressure ratio near 1 and banana-shaped loops. PM4Silt stops at a residual effective stress and keeps rounder loops.",
          runs=[("PM4Sand", "pm4sand", {}), ("PM4Silt", "pm4silt", {})], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=19.0, cycles=25, strain_limit=5.0)),
 ]

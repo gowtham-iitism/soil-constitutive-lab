@@ -42,7 +42,7 @@ class Setup:
     test: str = "txcd"
     sv0: float = 100.0       # initial vertical effective stress, kPa
     K0: float = 1.0
-    mode: str = "mono"       # mono | extension | loop | cyc_stress | cyc_strain
+    mode: str = "mono"       # mono | extension | loop | cyc_stress | cyc_strain | cyc_recon (simple shear)
     strain: float = 10.0     # % target (axial, or shear for DSS)
     smax: float = 800.0      # kPa target for compression tests
     amp: float = 20.0        # kPa (q or tau) or % strain amplitude
@@ -65,11 +65,14 @@ class Result:
     active: list
     states: list
     message: str = ""
+    after: np.ndarray = None  # progress of the stages that follow the cycles
     out: dict = field(default_factory=dict)
 
 
 def _segments(s, kind):
-    """(direction, 'strain'|'stress', target) list describing the loading."""
+    """(direction, 'strain'|'stress', target) list describing the loading.
+    'weaken', 'home' and 'recon' mark a loss of strength, the return to zero
+    shear strain and one-dimensional reconsolidation."""
     if kind == "comp":
         if s.mode == "loop":
             return [(1, "stress", s.sv0 + 0.4 * (s.smax - s.sv0)), (-1, "stress", 0.7 * s.sv0 if s.smax < 2 * s.sv0 else s.sv0), (1, "stress", s.smax)]
@@ -78,11 +81,11 @@ def _segments(s, kind):
         return [(-1, "strain", -s.strain / 100)]
     if s.mode == "loop":
         return [(1, "strain", 0.3 * s.strain / 100), (-1, "ratio", 0.05), (1, "strain", s.strain / 100)]
-    if s.mode == "cyc_stress":
+    if s.mode in ("cyc_stress", "cyc_recon"):
         seg = [(1, "stress", s.bias + s.amp)]
         for i in range(s.cycles):
             seg += [(-1, "stress", s.bias - s.amp), (1, "stress", s.bias + s.amp)]
-        return seg
+        return seg + ([(0, "home", 0.0), (1, "recon", s.sv0)] if s.mode == "cyc_recon" else [])
     if s.mode == "cyc_strain":
         a = s.amp / 100
         seg = [(1, "strain", a)]
@@ -104,13 +107,18 @@ def run(model, s: Setup, max_steps=60000):
         rows = [(VOLV, ZERO), (_u((Z, 1), (X, -(1 - s.b)), (Y, -s.b)), ZERO), (ZERO, _u((T, 1))), (ZERO, _u((Y, 1)))]
     S = np.array([r[0] for r in rows])
     E = np.array([r[1] for r in rows])
+    recon = s.mode == "cyc_recon"
+    if recon and s.test != "dssu":
+        raise ValueError("reconsolidation follows undrained simple shear only")
     st = model.start(sig0)
     meas, drv = t["meas"], E[3]
     Y0 = S @ st.sig + E @ st.eps
     cyclic = s.mode.startswith("cyc")
     seg = _segments(s, kind)
+    if s.mode == "mono" and model.p.get("Fsu", 1.0) < 1:
+        seg = [(1, "strain", s.strain / 200), (0, "weaken", 0.0), (1, "strain", s.strain / 100)]
     if cyclic:
-        base = 1e-4 if s.mode == "cyc_stress" else min(2e-4, s.amp / 100 / 60)
+        base = 1e-4 if s.mode in ("cyc_stress", "cyc_recon") else min(2e-4, s.amp / 100 / 60)
     elif kind == "comp":
         base = 2e-4
     else:
@@ -118,11 +126,23 @@ def run(model, s: Setup, max_steps=60000):
     base /= s.fine
     saved_deta = model.deta
     model.deta = saved_deta / s.fine
-    hist = [(st.copy(), 0.0, False, [])]
+    hist = [(st.copy(), 0.0, False, [], 0.0)]
     msg, driven, n = "", 0.0, 0
-    peak = 0.0
+    peak, skip, stage, cyc = 0.0, False, 0, 0.0
     try:
         for iseg, (sgn, typ, target) in enumerate(seg):
+            if typ == "weaken":
+                model.weaken(st)
+                continue
+            if typ == "home":
+                model.after_shaking(st)
+                sgn, typ, stage = -np.sign(driven) or 1.0, "strain", 1
+            elif typ == "recon":  # drained, no lateral or shear strain
+                S, E = np.zeros((4, 4)), np.array([_u((X, 1)), _u((T, 1)), _u((Z, 1)), _u((Y, 1))])
+                meas, drv, typ, stage = _u((Y, 1)), E[3], "stress", 2
+                Y0, driven, base = E @ st.eps, drv @ st.eps, base / 4
+            elif skip:
+                continue
             begin = meas @ st.sig if typ != "strain" else drv @ st.eps
             follow = False
             if typ == "ratio":
@@ -152,10 +172,14 @@ def run(model, s: Setup, max_steps=60000):
                     break
                 now = meas @ st.sig if typ == "stress" else driven
                 prog = min(1.0, abs(now - begin) / span)
-                cyc = (0.25 * prog if iseg == 0 else 0.25 + 0.5 * (iseg - 1) + 0.5 * prog) if cyclic else 0.0
-                hist.append((st.copy(), cyc, how == "plastic", act))
+                if not stage:
+                    cyc = (0.25 * prog if iseg == 0 else 0.25 + 0.5 * (iseg - 1) + 0.5 * prog) if cyclic else 0.0
+                hist.append((st.copy(), cyc, how == "plastic", act, stage - 1 + prog if stage else 0.0))
                 lim = s.strain_limit if cyclic else 40.0
-                if abs(driven) * 100 >= lim:
+                if abs(driven) * 100 >= lim and stage != 1:
+                    if recon and not stage:
+                        skip = True
+                        break
                     msg = f"Stopped at the {lim:g}% strain limit."
                     break
                 if n >= max_steps:
@@ -169,7 +193,7 @@ def run(model, s: Setup, max_steps=60000):
         model.deta = saved_deta
     sts = [h[0] for h in hist]
     res = Result(model, s, np.array([q.sig for q in sts]), np.array([q.eps for q in sts]), np.array([q.e for q in sts]),
-                 np.array([h[1] for h in hist]), np.array([h[2] for h in hist]), [h[3] for h in hist], sts, msg)
+                 np.array([h[1] for h in hist]), np.array([h[2] for h in hist]), [h[3] for h in hist], sts, msg, np.array([h[4] for h in hist]))
     res.out = derive(res, t)
     return res
 
@@ -193,7 +217,7 @@ def derive(r, t):
     o["qx"] = sig[:, Y] - sig[:, X]
     csl = r.model.csl(np.maximum(p, 0.05))
     if csl is not None:
-        o["psi"] = r.e - csl
+        o["psi"] = r.e - csl + np.array([x.k.get("shift", 0.0) for x in r.states])
     keys = r.model.internals(r.states[0]).keys()
     vals = [r.model.internals(x) for x in r.states]
     o["internals"] = {k: np.array([v[k] for v in vals], float) for k in keys}

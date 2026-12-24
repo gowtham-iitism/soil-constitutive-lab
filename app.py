@@ -98,6 +98,8 @@ with st.sidebar:
     comp = T["kind"] == "comp"
     MODES = {"mono": "Load to the end", "loop": "Load, unload, reload"} if comp else {
         "mono": "Monotonic", "extension": "Monotonic, reversed" if T["kind"] == "dss" else "Extension", "loop": "Load, unload, reload", "cyc_stress": "Cyclic, stress controlled", "cyc_strain": "Cyclic, strain controlled"}
+    if S.test == "dssu":
+        MODES["cyc_recon"] = "Cyclic, then reconsolidate"
     if S.mode not in MODES:
         S.mode = "mono"
     st.selectbox("Loading", list(MODES), format_func=MODES.get, key="mode")
@@ -114,7 +116,7 @@ with st.sidebar:
         st.slider("Intermediate stress ratio b", 0.0, 1.0, step=0.05, key="b", help="b = (σ₂−σ₃)/(σ₁−σ₃): 0 is triaxial compression, 1 is triaxial extension.")
     if cyc:
         a, b = st.columns(2)
-        if S.mode == "cyc_stress":
+        if S.mode != "cyc_strain":
             a.number_input("Amplitude, " + ("τ" if T["kind"] == "dss" else "q") + " (kPa)", 0.5, 1000.0, step=1.0, key="amp")
             b.number_input("Mean value (kPa)", -500.0, 500.0, step=1.0, key="bias")
         else:
@@ -156,7 +158,7 @@ setup = dict(test=S.test, sv0=S.sv0, K0=S.K0, mode=S.mode, b=S.b)
 if comp:
     setup.update(smax=S.smax)
 elif cyc:
-    setup.update(cycles=int(S.cycles), strain_limit=S.strain_limit, fine=0.5, amp=S.amp if S.mode == "cyc_stress" else S.amp_e, bias=S.bias if S.mode == "cyc_stress" else 0.0)
+    setup.update(cycles=int(S.cycles), strain_limit=S.strain_limit, fine=0.5, amp=S.amp_e if S.mode == "cyc_strain" else S.amp, bias=0.0 if S.mode == "cyc_strain" else S.bias)
 else:
     setup.update(strain=S.strain)
 
