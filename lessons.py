@@ -25,7 +25,9 @@ LESSONS = [
     dict(title="Cyclic mobility: basic against advanced SANISAND", look="Undrained cyclic simple shear. After liquefaction the DM04 loops lock at about 1% strain; in SANISAND-MSf strain keeps growing. The two sands have different calibrations, so compare the pattern and not the cycle counts.",
          runs=[("DM04", "dm04", {}), ("SANISAND-MSf", "msf", {})], setup=dict(test="dssu", mode="cyc_stress", amp=19.0, cycles=8, strain_limit=10.0)),
     dict(title="PM4Sand: loose against dense at one CSR", look="Same cyclic stress ratio, Dr 35% and 75%. Watch the back-stress cone, the pore pressure ratio and the strain per cycle.",
-         runs=[("Dr = 35%", "pm4sand", dict(Dr=0.35, hpo=0.53)), ("Dr = 75%", "pm4sand", dict(Dr=0.75, hpo=0.63))], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=15.0, cycles=15, strain_limit=6.0)),
+         runs=[("Dr = 35%", "pm4sand", dict(Dr=0.35, hpo=0.52)), ("Dr = 75%", "pm4sand", dict(Dr=0.75, hpo=0.62))], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=15.0, cycles=15, strain_limit=6.0)),
+    dict(title="PM4Sand3D: cyclic triaxial test", look="Equal stress cycles in compression and extension. The surfaces are closer in extension (π-plane), so once p′ is low the strain drifts to the extension side, even though the loading is symmetric.",
+         runs=[("Dr = 55%", "pm4sand3d", dict(Dr=0.55, hpo=0.20))], setup=dict(test="txcu", mode="cyc_stress", K0=1.0, amp=66.0, cycles=9, strain_limit=6.0)),
     dict(title="Sand-like against clay-like cyclic behaviour", look="PM4Sand reaches a pore pressure ratio near 1 and banana-shaped loops. PM4Silt stops at a residual effective stress and keeps rounder loops.",
          runs=[("PM4Sand", "pm4sand", {}), ("PM4Silt", "pm4silt", {})], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=19.0, cycles=25, strain_limit=5.0)),
 ]

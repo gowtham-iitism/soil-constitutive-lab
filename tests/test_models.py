@@ -208,7 +208,7 @@ def test_pm4silt_cyclic_strength(csr, target):
     assert cycles_to(o) == pytest.approx(target, rel=0.25)
 
 
-@pytest.mark.parametrize("Dr,hpo,csr", [(0.35, 0.53, 0.090), (0.55, 0.40, 0.147), (0.75, 0.63, 0.312)])
+@pytest.mark.parametrize("Dr,hpo,csr", [(0.35, 0.52, 0.090), (0.55, 0.40, 0.147), (0.75, 0.62, 0.312)])
 def test_pm4sand_cyclic_strength(Dr, hpo, csr):
     """Manual target: 3% strain in 15 cycles at K0 = 0.5."""
     o = go("pm4sand", Setup("dssu", K0=0.5, mode="cyc_stress", amp=100 * csr, cycles=40, strain_limit=4, fine=0.5), Dr=Dr, hpo=hpo)
@@ -224,8 +224,72 @@ def test_pm4sand_K0_effect():
 
 def test_pm4sand_step_size():
     """Halving the step must not change the cycle count much."""
-    n = [cycles_to(go("pm4sand", Setup("dssu", K0=0.5, mode="cyc_stress", amp=9.0, cycles=30, strain_limit=4, fine=f), Dr=0.35, hpo=0.53)) for f in (0.5, 1.0)]
+    n = [cycles_to(go("pm4sand", Setup("dssu", K0=0.5, mode="cyc_stress", amp=9.0, cycles=30, strain_limit=4, fine=f), Dr=0.35, hpo=0.52)) for f in (0.5, 1.0)]
     assert n[0] == pytest.approx(n[1], rel=0.08)
+
+
+@pytest.mark.parametrize("test,sv,peak,ev", [("dssd", 100, 0.77, -1.65), ("dssd", 25, 0.84, None), ("psd", 100, 5.0, -2.85), ("psd", 25, 5.5, None)])
+def test_pm4sand_drained(test, sv, peak, ev):
+    """Version 3.3 manual, Dr = 75%: peak strength and volume change (%) at 10%."""
+    o = go("pm4sand", Setup(test, K0=0.5 if test == "dssd" else 1.0, sv0=sv, strain=10, fine=0.5), Dr=0.75, hpo=0.62)
+    ratio = o["tau"] / o["sv"] if test == "dssd" else o["sv"] / o["sh"]
+    assert ratio.max() == pytest.approx(peak, rel=0.03)
+    if ev:
+        assert o["ev"][-1] == pytest.approx(ev, abs=0.5)
+
+
+# PM4Sand3D manual, 1 atm: peak friction angle in triaxial compression and plane
+# strain, and peak stress ratio in simple shear
+HPO3 = {0.35: 0.22, 0.55: 0.20, 0.75: 0.15}
+
+
+@pytest.mark.parametrize("Dr,txc,psc,dss", [(0.35, 32.8, 35.8, 0.58), (0.55, 35.5, 38.5, 0.655), (0.75, 38.6, 41.7, 0.74)])
+def test_pm4sand3d_drained_strength(Dr, txc, psc, dss):
+    for test, phi in (("txcd", txc), ("psd", psc)):
+        o = go("pm4sand3d", Setup(test, sv0=101.3, strain=10, fine=0.5), Dr=Dr, hpo=HPO3[Dr])
+        k = (o["sv"] / o["sh"]).max()
+        assert np.degrees(np.arcsin((k - 1) / (k + 1))) == pytest.approx(phi, abs=0.7)
+    ends = []
+    for fine in (0.5, 1.0):
+        o = go("pm4sand3d", Setup("dssd", K0=0.5, sv0=101.3, strain=10, fine=fine), Dr=Dr, hpo=HPO3[Dr])
+        assert (o["tau"] / o["sv"]).max() == pytest.approx(dss, rel=0.06)
+        ends.append(o["tau"][-1])
+    assert ends[0] == pytest.approx(ends[1], rel=0.01)  # no dependence on step size
+
+
+@pytest.mark.parametrize("Dr,csr,target", [(0.35, 0.19, 10), (0.55, 0.33, 5), (0.75, 0.45, 8)])
+def test_pm4sand3d_cyclic_triaxial(Dr, csr, target):
+    """Manual Fig. 4.20 is followed to within a factor of about 1.6, with strain
+    growing over several cycles and leaning towards extension."""
+    r = run(MODELS["pm4sand3d"](Dr=Dr, hpo=HPO3[Dr]), Setup("txcu", mode="cyc_stress", amp=200 * csr, cycles=20, strain_limit=6, fine=0.5))
+    ea = r.out["ea"]
+    n1, n3 = (r.cyc[np.argmax(np.abs(ea) >= x)] for x in (1, 3))
+    assert target / 1.6 < n3 < target * 1.6
+    assert ea.min() < -5.9 and n3 > n1
+    for st in r.states[::50]:  # the back-stress stays deviatoric
+        assert abs(st.k["a"][:3].sum()) < 1e-9
+
+
+@pytest.mark.parametrize("Dr,csr", [(0.35, 0.090), (0.55, 0.147)])
+def test_pm4sand3d_cyclic_simple_shear(Dr, csr):
+    """Manual target: 3% strain in 15 cycles."""
+    o = go("pm4sand3d", Setup("dssu", K0=0.5, mode="cyc_stress", amp=100 * csr, cycles=40, strain_limit=4, fine=0.5), Dr=Dr, hpo=HPO3[Dr])
+    assert cycles_to(o) == pytest.approx(15, rel=0.4)
+
+
+def test_pm4silt_drained_shear_keeps_flowing():
+    """The stress return used to lock up near the bounding surface."""
+    r = run(MODELS["pm4silt"](), Setup("dssd", K0=0.5, strain=10, fine=0.5))
+    assert r.plastic[5:].mean() > 0.98 and r.sig[-1, 1] == pytest.approx(100, abs=0.5)
+
+
+@pytest.mark.parametrize("test", ["txcd", "psd", "tt"])
+def test_msf_unload_reload_completes(test):
+    """The axial strain passes a turning point on unloading, which used to send
+    the test off to 40% extension."""
+    r = run(MODELS["msf"](), Setup(test, mode="loop", strain=5, fine=0.5))
+    assert not r.message and r.plastic.mean() > 0.9
+    assert r.out["ea"][-1] == pytest.approx(5.0, abs=0.01) and r.out["ea"].min() > -0.5
 
 
 # --- every model in every test ------------------------------------------------------

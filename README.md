@@ -23,7 +23,7 @@ streamlit run app.py
 | Critical state | Modified Cam Clay, NorSand |
 | Double hardening | Hardening Soil, HS-Small |
 | Bounding surface | SANISAND (Dafalias & Manzari 2004), SANISAND-MSf (Yang, Taiebat & Dafalias 2022) |
-| Earthquake engineering | PM4Sand (version 3.1 form), PM4Silt (version 1) |
+| Earthquake engineering | PM4Sand (version 3.3, plane strain), PM4Sand3D (version 1, also triaxial), PM4Silt (version 1, plane strain) |
 
 ## Tests
 
@@ -44,15 +44,20 @@ Compression is positive, stresses are effective and in kPa, y is vertical. θ = 
 
 ## How far to trust it
 
-Run the checks with `pip install pytest` and `python -m pytest -q`. They compare the models with closed-form strengths, the exact undrained Cam Clay solution, Hardening Soil reference moduli, published SANISAND-MSf cycle counts and the cyclic strengths in the PM4Sand and PM4Silt manuals.
+Run the checks with `pip install pytest` and `python -m pytest -q`. They compare the models with closed-form strengths, the exact undrained Cam Clay solution, Hardening Soil reference moduli, published SANISAND-MSf cycle counts and the cyclic and drained strengths in the PM4Sand, PM4Sand3D and PM4Silt manuals.
 
 Known gaps:
 
-* **PM4Sand** follows the manual's cyclic strengths closely: 3% strain in about 15, 15 and 13 to 14 cycles at D_R = 35, 55 and 75%, against a target of 15 (K₀ = 0.5). The version 3.1 changes and the C_DR rule were taken from the open-source OpenSees model, not from the version 3.1 manual, which was not available.
+* **PM4Sand** follows the version 3.3 manual (Boulanger & Ziotopoulou 2023). It reaches 3% strain in about 14, 14 and 13 cycles at D_R = 35, 55 and 75%, against a target of 15 (K₀ = 0.5). Drained peak strengths agree within about 3%.
+* **PM4Sand3D** follows the version 1 manual (Kippen, Boulanger & Ziotopoulou 2026). Drained peak strengths in triaxial, plane strain and simple shear tests agree within about 5%. Cyclic behaviour is only approximate:
+  * Cyclic triaxial tests take about 9, 11 and 16 cycles to 3% strain at the middle stress ratios (D_R = 35, 55 and 75%), against 10, 7 and 12. At low stress ratios loose sand fails in about half the manual's cycles, and dense sand may not fail at all.
+  * Cyclic simple shear takes about 20 and 18 cycles at D_R = 35 and 55%, against 15. At 75% it takes only 9; h_po = 0.40 in place of the manual's 0.15 brings it back to 15.
+  * The manual does not say how the starting point of loading changes when a back-stress component passes through zero. The rule used was chosen because it follows the manual's cyclic figures.
+  * The factors B and C of the flow rule are printed with a sign that does not agree with the manual's own Lode function. The printed sign is used, because only it reproduces the manual's figures. It makes no difference in triaxial tests.
 * **PM4Silt** matches the manual at sᵤ/σ′vc = 0.25. At 0.50 it needs about 65 to 85% of the manual's cycles and at 0.75 about 40 to 75%, so it is on the weak side for strong silts. The equations agree with the OpenSees model and the step size is not the cause; the reason is not known. φ′max = 60° also comes from OpenSees, since the manual gives no value.
 * **HS-Small** follows Benz's thesis (2007): the tensorial strain history, the doubled threshold strain, the hardening factor and the contraction rule. In drained triaxial tests on his dense Hostun sand the secant shear modulus stays within about 16% of the Santos & Correia curve up to a shear strain of 0.13%. On his loose sand it falls up to about a third below the curve near 0.03%. The measured E₅₀ is about 4 to 12% above the input, because the internal parameters are found without the small-strain stiffness. Only the Mohr–Coulomb version is included.
 * **Hardening Soil:** the internal parameters are solved for so that normally consolidated soil returns the input E₅₀, E_oed and K₀ⁿᶜ. For eight soils tabulated by Benz (2007), all three come back within about 3%. The internal stiffness E_i is within 8% of his value for six of them. For the two with the most cohesion it is higher, by 13% and 66%; the reason is not known. Some parameter sets cannot be met, and the app then shows a warning.
-* PM4Sand and PM4Silt are plane strain only, so triaxial tests are not offered for them.
+* PM4Sand and PM4Silt are plane strain only. For triaxial tests on sand, choose PM4Sand3D.
 
 These are single-element teaching implementations of published equations, not the authors' own codes. **Do not use them for design.**
 

@@ -3,9 +3,9 @@ from .classic import DruckerPrager, LadeDuncan, MatsuokaNakai, MohrCoulomb, Tres
 from .critical import ModifiedCamClay, NorSand
 from .hardening import HardeningSoil, HSSmall
 from .labtests import TESTS, Setup, run
-from .pm4 import PM4Sand, PM4Silt
+from .pm4 import PM4Sand, PM4Sand3D, PM4Silt
 from .sanisand import Sanisand, SanisandMSf
 
-MODELS = {m.key: m for m in (Tresca, MohrCoulomb, DruckerPrager, MatsuokaNakai, LadeDuncan, ModifiedCamClay, HardeningSoil, HSSmall, NorSand, Sanisand, SanisandMSf, PM4Sand, PM4Silt)}
+MODELS = {m.key: m for m in (Tresca, MohrCoulomb, DruckerPrager, MatsuokaNakai, LadeDuncan, ModifiedCamClay, HardeningSoil, HSSmall, NorSand, Sanisand, SanisandMSf, PM4Sand, PM4Sand3D, PM4Silt)}
 
 __all__ = ["MODELS", "TESTS", "Setup", "run"]

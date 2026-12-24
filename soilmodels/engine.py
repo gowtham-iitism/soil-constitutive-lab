@@ -148,7 +148,7 @@ def surface(sid, name, P_, Q, g=None, center=None):
                 g=np.ones_like(THETA) if g is None else np.asarray(g, float), center=center)
 
 
-def step(model, st, S, E, resid, drive, room=None, meas=None):
+def step(model, st, S, E, resid, drive, room=None, meas=None, follow=False):
     """Advance one increment under the mixed control S.dsig + E.deps = dY.
 
     drive is the wanted increment of the control vector and resid the unbalance
@@ -157,7 +157,7 @@ def step(model, st, S, E, resid, drive, room=None, meas=None):
     'elastic' | 'plastic', list of active mechanisms).
     """
     if model.cone:
-        return step_cone(model, st, S, E, resid, drive, room, meas)
+        return step_cone(model, st, S, E, resid, drive, room, meas, follow)
     if model.paraelastic:
         for _ in range(2):  # predict the increment, then set the stiffness for it
             trial = st.copy()
@@ -241,12 +241,12 @@ def step_plain(model, st, S, E, resid, drive, room, meas):
     return s * a, "plastic" if active else "elastic", active
 
 
-def step_cone(model, st, S, E, resid, drive, room, meas):
+def step_cone(model, st, S, E, resid, drive, room, meas, follow=False):
     """Return mapping for a thin stress-ratio cone f = |s - p a| - w p = 0.
 
     The cone is much smaller than a useful stress step, so the loading
     direction n cannot be taken from the start of the step. It is solved from
-    the END of the step by fixed-point iteration, with the terms that are
+    the END of the step by accelerated fixed-point iteration, with the terms that are
     coaxial with n moved to the left-hand side to make the iteration contract.
     """
     De = model.De(st)
@@ -270,6 +270,11 @@ def step_cone(model, st, S, E, resid, drive, room, meas):
         if room is not None:
             free = room - meas @ (C @ base - g)
             dm = meas @ ds
+            if follow and dm < 0:
+                # Unloading can pass a turning point of the strain: go on towards
+                # the stress target. Elsewhere dm < 0 is real softening.
+                fr = -min(-fr * dm, max(free, 0.0)) / dm
+                return base - fr * x[:, 1], -fr
             if dm * fr > free:
                 fr = max(free / dm, 0.0)
         return base + fr * x[:, 1], fr
@@ -280,32 +285,53 @@ def step_cone(model, st, S, E, resid, drive, room, meas):
     if model.yields(trial, st)[0] <= 0:
         st.sig, active = trial, []
     else:
-        v = model.sdev(trial) - model.pmean(trial) * a0
+        v = model.sdev(trial - model.pmean(trial) * a0)
         n = v / norm(v)
         warm = st.k.get("n")  # direction of the previous plastic step
-        if warm is not None and warm @ n > 0:
-            n = warm
-        for it in range(14):
-            nf, r, H, apply, rdev, da = model.mech(0, st, n)
-            dr = De @ r
-            A = nf @ dr + H
-            A = max(A, 0.02 * abs(nf @ dr), 1e-9)
-            f0 = n @ (model.sdev(st.sig) - p * a0) - w * p
-            nDe = nf @ De
-            deps, fr = solve(De - np.outer(dr, nDe) / A, dr * (f0 / A))
-            lam = (nDe @ deps + f0) / A
-            if lam <= 0:
+        starts = [warm, n] if warm is not None and warm @ n > 0 else [n]
+        last = None  # latest direction that gave plastic flow
+        for n in starts:  # a stale direction can find no plastic flow: start again
+            tries = []  # (direction, residual) pairs for the accelerated iteration
+            for it in range(20):
+                nf, r, H, apply, rdev, da = model.mech(0, st, n)
+                dr = De @ r
+                A = nf @ dr + H
+                A = max(A, 0.02 * abs(nf @ dr), 1e-9)
+                f0 = n @ (model.sdev(st.sig) - p * a0) - w * p
+                nDe = nf @ De
+                deps, fr = solve(De - np.outer(dr, nDe) / A, dr * (f0 / A))
+                lam = (nDe @ deps + f0) / A
+                if lam <= 0:
+                    if last is None:
+                        break
+                    n = n + last[-1]  # overshot: go back towards the last good direction
+                    n = n / norm(n)
+                    continue
+                last = (deps, fr, lam, dr, apply, n)
+                tr_ = st.sig + De @ deps
+                pn = max(model.pmean(tr_ - lam * dr), 1e-3)
+                G2 = De[3, 3]
+                v = model.sdev(tr_) - pn * a0 - lam * (G2 * (rdev - (rdev @ n) * n) + pn * (da - (da @ n) * n))
+                v = model.sdev(v)  # rounding must not push the direction off the deviatoric plane
+                nn = v / max(norm(v), 1e-14)
+                err = norm(nn - n)
+                if err < 5e-4:
+                    break
+                # Anderson acceleration: plain iteration diverges as H tends to zero
+                tries = tries[-3:] + [(nn, nn - n)]
+                n = nn
+                if len(tries) > 1:
+                    dF = np.column_stack([tries[-1][1] - q[1] for q in tries[:-1]])
+                    dN = np.column_stack([tries[-1][0] - q[0] for q in tries[:-1]])
+                    better = nn - dN @ np.linalg.lstsq(dF, tries[-1][1], rcond=1e-8)[0]
+                    better = model.sdev(better)
+                    better = better / max(norm(better), 1e-14)
+                    if better @ nn > 0.9:
+                        n = better
+            if lam > 0:
                 break
-            tr_ = st.sig + De @ deps
-            pn = max(model.pmean(tr_ - lam * dr), 1e-3)
-            G2 = De[3, 3]
-            v = model.sdev(tr_) - pn * a0 - lam * (G2 * (rdev - (rdev @ n) * n) + pn * (da - (da @ n) * n))
-            nn = v / max(norm(v), 1e-14)
-            err = norm(nn - n)
-            if err < 5e-4:
-                break
-            n = nn if it < 8 else n + 0.5 * (nn - n)
-            n = n / norm(n)
+        if lam <= 0 and last is not None:
+            deps, fr, lam, dr, apply, n = last
         if lam > 0:
             st.sig = st.sig + De @ deps - lam * dr
             apply(lam)

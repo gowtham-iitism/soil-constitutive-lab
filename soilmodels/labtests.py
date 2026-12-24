@@ -124,8 +124,9 @@ def run(model, s: Setup, max_steps=60000):
     try:
         for iseg, (sgn, typ, target) in enumerate(seg):
             begin = meas @ st.sig if typ != "strain" else drv @ st.eps
+            follow = False
             if typ == "ratio":
-                target, typ = target * begin, "stress"
+                target, typ, follow = target * begin, "stress", True
             span = abs(target - begin) + 1e-12
             while True:
                 if typ == "strain":
@@ -142,7 +143,7 @@ def run(model, s: Setup, max_steps=60000):
                 Yt[3] = driven
                 resid = Yt - S @ st.sig - E @ st.eps
                 drive = np.array([0, 0, 0, sgn * inc])
-                frac, how, act = step(model, st, S, E, resid, drive, room, sgn * meas)
+                frac, how, act = step(model, st, S, E, resid, drive, room, sgn * meas, follow)
                 driven += sgn * inc * frac
                 n += 1
                 if not np.isfinite(st.sig).all():
