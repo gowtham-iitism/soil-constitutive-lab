@@ -24,7 +24,7 @@ def pkey(slot, model, param):
 def defaults():
     base = dict(n=1, test="txcd", sv0=100.0, K0=1.0, mode="mono", strain=10.0, smax=800.0, amp=20.0, bias=0.0, cycles=10, b=0.5, strain_limit=10.0, amp_e=0.5)
     for k, v in base.items():
-        S.setdefault(k, v)
+        S[k] = S.get(k, v)  # writing it back keeps the value and the box in step while the input is hidden
     for slot, m in zip(SLOTS, ("mcc", "norsand", "dm04")):
         S.setdefault(f"model_{slot}", m)
         S.setdefault(f"name_{slot}", "")
