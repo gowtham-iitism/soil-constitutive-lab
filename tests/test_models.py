@@ -349,3 +349,81 @@ def test_reconsolidation_completes(key):
     r = run(MODELS[key](), Setup("dssu", K0=0.5, mode="cyc_recon", amp=12, cycles=3, fine=0.5))
     assert not r.message and r.out["ev"][-1] > -1e-3
     assert r.out["sv"][-1] == pytest.approx(100, abs=0.1)
+
+
+# --- hypoplasticity ------------------------------------------------------------
+NUMGEO = {  # constants of the check curves in numgeo-hypo-igs-isa-gis
+    "igs": {}, "gis": {},
+    "isa": dict(ei0=1.15, mR=3.6, R=1.0, b0=0.1, bmax=0.1, chi0=1.5, chimax=1.5, Ca=0.02, cz=300.0)}
+
+
+def follow(key, targets, n=300):
+    """Stress after a prescribed strain path from 100 kPa and e = 0.80."""
+    m = MODELS[key](phic=np.degrees(0.577), **NUMGEO[key])
+    m.deta = 1e9
+    st = m.start(np.array([100.0, 100.0, 100.0, 0.0]))
+    a = np.zeros(4)
+    for b in targets:
+        b = np.asarray(b, float)
+        for i in range(1, n + 1):
+            goal = a + (b - a) * i / n
+            for _ in range(200):
+                m.hypo_step(st, np.zeros((4, 4)), np.eye(4), np.zeros(4), goal - st.eps, None, None)
+                if np.abs(goal - st.eps).max() < 1e-10:
+                    break
+        a = b
+    return st.sig
+
+
+OED = [(0, x, 0, 0) for x in (0.0103, 0.0082, 0.0163)]
+TCU = [(-x, 2 * x, -x, 0) for x in (0.005, 0.0025, 0.015)]
+
+
+@pytest.mark.parametrize("key,path,sh,sv,tol", [("igs", OED, 715.6, 1577.4, 0.006), ("gis", OED, 648.8, 1392.9, 0.006), ("isa", OED, 421.0, 876.8, 0.02),
+                                                ("igs", TCU, 48.4, 189.0, 0.006), ("gis", TCU, 41.5, 162.5, 0.006), ("isa", TCU, 26.7, 105.3, 0.02)])
+def test_hypoplastic_check_curves(key, path, sh, sv, tol):
+    """End points of the element tests published with numgeo."""
+    s = follow(key, path)
+    assert s[0] == pytest.approx(sh, rel=tol) and s[1] == pytest.approx(sv, rel=tol)
+
+
+def test_hypoplastic_limits():
+    """Critical state is a stationary point; the loosest soil stays on the
+    Bauer curve in isotropic compression."""
+    m = MODELS["hypo"]()
+    st = m.start(np.array([100.0, 100.0, 100.0, 0.0]))
+    q = m.Mc * 100
+    st.sig = np.array([100 - q / 3, 100 + 2 * q / 3, 100 - q / 3, 0.0])
+    st.e = float(m.csl(100.0))
+    B = m.base(st)
+    d = np.linalg.solve(B["L"], B["N"])
+    assert np.linalg.norm(d) == pytest.approx(1, abs=1e-6) and d[:3].sum() == pytest.approx(0, abs=1e-6)
+    assert m.limit_ratio(1.0)[0] == pytest.approx(1, abs=1e-4)
+    ei = lambda p: 1.15 * np.exp(-((3 * p / 4e6) ** 0.27))  # noqa: E731
+    r = run(MODELS["hypo"](e0=ei(100.0)), Setup("iso", smax=800))
+    assert r.e[-1] == pytest.approx(ei(r.out["p"][-1]), abs=1e-3)
+
+
+@pytest.mark.parametrize("key", ["hypo", "igs", "isa", "gis"])
+def test_hypoplastic_critical_state(key):
+    """Dense and loose sand move towards the same state. Dense sand is slow:
+    at 39% strain about a third of its state parameter is still left."""
+    dense, loose = (go(key, Setup("txcd", strain=39), e0=e) for e in (0.70, 1.00))
+    M = MODELS[key]().Mc
+    assert loose["eta"][-1] == pytest.approx(M, rel=0.02)
+    assert M < dense["eta"][-1] < M + 0.4 * (dense["eta"].max() - M)
+    for o in (dense, loose):
+        assert abs(o["psi"][-1]) < 0.5 * abs(o["psi"][0])
+        assert np.abs(o["sh"] - 100).max() < 0.05
+
+
+def test_intergranular_strain_stops_ratcheting():
+    s = Setup("dssd", K0=0.5, mode="cyc_stress", amp=10, cycles=10, fine=0.5)
+    basic, igs = go("hypo", s)["ev"][-1], go("igs", s)["ev"][-1]
+    assert basic > 1 and igs < 0.1
+
+
+def test_overshooting():
+    s = Setup("txcu", mode="loop", strain=4)
+    basic, igs, gis = (go(k, s)["eta"].max() for k in ("hypo", "igs", "gis"))
+    assert igs > 1.08 * basic and gis < 1.02 * basic

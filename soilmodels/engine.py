@@ -65,6 +65,7 @@ class Model:
     advice = ""  # warning about the chosen parameters, shown by the app
     paraelastic = False  # True: stiffness depends on the strain direction, see look_ahead
     cone = False  # True: thin kinematic cone, integrated by step_cone
+    hypo = False  # True: no yield surface, integrated by the model's own hypo_step
     deta = 0.02  # largest stress change per step, as a fraction of p
 
     def __init__(self, **kw):
@@ -159,6 +160,8 @@ def step(model, st, S, E, resid, drive, room=None, meas=None, follow=False):
     distance left to its reversal target. Returns (fraction of drive applied,
     'elastic' | 'plastic', list of active mechanisms).
     """
+    if model.hypo:
+        return model.hypo_step(st, S, E, resid, drive, room, meas)
     if model.cone:
         return step_cone(model, st, S, E, resid, drive, room, meas, follow)
     if model.paraelastic:

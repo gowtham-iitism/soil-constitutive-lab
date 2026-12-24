@@ -23,6 +23,7 @@ streamlit run app.py
 | Critical state | Modified Cam Clay, NorSand |
 | Double hardening | Hardening Soil, HS-Small |
 | Bounding surface | SANISAND (Dafalias & Manzari 2004), SANISAND-MSf (Yang, Taiebat & Dafalias 2022) |
+| Hypoplasticity | Basic model (von Wolffersdorff 1996), and with intergranular strain: IGS (Niemunis & Herle 1997), ISA (Fuentes et al. 2020), GIS (Mugele et al. 2024) |
 | Earthquake engineering | PM4Sand (version 3.3, plane strain), PM4Sand3D (version 1, also triaxial), PM4Silt (version 2.1, plane strain) |
 
 ## Tests
@@ -44,7 +45,7 @@ Compression is positive, stresses are effective and in kPa, y is vertical. θ = 
 
 ## How far to trust it
 
-Run the checks with `pip install pytest` and `python -m pytest -q`. They compare the models with closed-form strengths, the exact undrained Cam Clay solution, Hardening Soil reference moduli, published SANISAND-MSf cycle counts and the cyclic and drained strengths in the PM4Sand, PM4Sand3D and PM4Silt manuals.
+Run the checks with `pip install pytest` and `python -m pytest -q`. They compare the models with closed-form strengths, the exact undrained Cam Clay solution, Hardening Soil reference moduli, published SANISAND-MSf cycle counts the cyclic and drained strengths in the PM4Sand, PM4Sand3D and PM4Silt manuals, and the hypoplastic check curves published with numgeo.
 
 Known gaps:
 
@@ -58,6 +59,10 @@ Known gaps:
   * With the manual's inputs it mostly takes within about 15% of the manual's cycles to 3% strain at sᵤ/σ′vc = 0.25 and 0.50. At 0.75 without static shear it takes about 30% fewer; the reason is not known. That is a few percent in cyclic strength.
   * Settlement after shaking is within about 20% of the manual at the default C_GC = 2 and up to about 25% larger at C_GC = 4. With F_su the strength falls to the right level, but at a smaller strain than in the manual.
   * φ′max = 60° comes from OpenSees, since the manual gives no value.
+* **Hypoplastic models** are written from the published equations and checked against the curves in [numgeo-hypo-igs-isa-gis](https://github.com/j-machacek/numgeo-hypo-igs-isa-gis) by J. Machaček and co-workers (Machaček, Tafili & Grandas-Tavera 2026). None of that repository's GPL code is used here. For the same strain path (oedometer, undrained triaxial and cyclic simple shear), stresses agree within about 0.5% for IGS and GIS and 1.5% for ISA.
+  * The Lode-angle factor F follows the numgeo version, not von Wolffersdorff's original expression.
+  * numgeo's optional projection of stresses that overshoot is not included.
+  * ISA with a large β_h,max is sensitive to the starting intergranular strain, so its cycle counts are approximate.
 * **HS-Small** follows Benz's thesis (2007): the tensorial strain history, the doubled threshold strain, the hardening factor and the contraction rule. In drained triaxial tests on his dense Hostun sand the secant shear modulus stays within about 16% of the Santos & Correia curve up to a shear strain of 0.13%. On his loose sand it falls up to about a third below the curve near 0.03%. The measured E₅₀ is about 4 to 12% above the input, because the internal parameters are found without the small-strain stiffness. Only the Mohr–Coulomb version is included.
 * **Hardening Soil:** the internal parameters are solved for so that normally consolidated soil returns the input E₅₀, E_oed and K₀ⁿᶜ. For eight soils tabulated by Benz (2007), all three come back within about 3%. The internal stiffness E_i is within 8% of his value for six of them. For the two with the most cohesion it is higher, by 13% and 66%; the reason is not known. Some parameter sets cannot be met, and the app then shows a warning.
 * PM4Sand and PM4Silt are plane strain only, as in their manuals. Only PM4Silt has the softer moduli after shaking, so the other models settle less in the reconsolidation test. For triaxial tests on sand, choose PM4Sand3D.

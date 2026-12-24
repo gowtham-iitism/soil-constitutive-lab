@@ -60,7 +60,7 @@ def events(r):
     x = np.abs(o["gamma"] if t["kind"] == "dss" else o["ea"])
     cyclic = r.setup.mode.startswith("cyc")
     n = len(x)
-    if r.plastic.any() and not r.model.cone:
+    if r.plastic.any() and not r.model.cone and not r.model.hypo:
         i = int(np.argmax(r.plastic))
         if i > 3:
             ev.append((i, "First yield", "The stress point reaches the yield surface; plastic strain begins."))

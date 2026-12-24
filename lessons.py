@@ -32,4 +32,10 @@ LESSONS = [
          runs=[("C_GC = 1", "pm4silt", {"CGC": 1.0}), ("C_GC = 2", "pm4silt", {"CGC": 2.0}), ("C_GC = 4", "pm4silt", {"CGC": 4.0})], setup=dict(test="dssu", mode="cyc_recon", K0=0.5, amp=20.0, cycles=30, strain_limit=5.0)),
     dict(title="Sand-like against clay-like cyclic behaviour", look="PM4Sand reaches a pore pressure ratio near 1 and banana-shaped loops. PM4Silt stops at a residual effective stress and keeps rounder loops.",
          runs=[("PM4Sand", "pm4sand", {}), ("PM4Silt", "pm4silt", {})], setup=dict(test="dssu", mode="cyc_stress", K0=0.5, amp=19.0, cycles=25, strain_limit=5.0)),
+    dict(title="Hypoplasticity: one set of constants, three densities", look="Only the void ratio changes. Dense sand peaks and dilates, loose sand contracts, and all three head for the same critical state. The dense sand is still on its way at 30% strain. The limit surface closes in on the critical surface as f_d goes to 1.",
+         runs=[("Dense, e₀ = 0.68", "hypo", dict(e0=0.68)), ("Medium, e₀ = 0.80", "hypo", {}), ("Loose, e₀ = 1.00", "hypo", dict(e0=1.00))], setup=dict(test="txcd", strain=30.0)),
+    dict(title="Hypoplasticity: why small cycles need intergranular strain", look="Twenty drained cycles of ±10 kPa. The basic model settles by about 3% because reloading is as soft as first loading (ratcheting). With intergranular strain it settles by less than 0.1%. The stress path is the same.",
+         runs=[("Basic", "hypo", {}), ("With IGS", "igs", {})], setup=dict(test="dssd", mode="cyc_stress", K0=0.5, amp=10.0, cycles=20)),
+    dict(title="Hypoplasticity: overshooting after unloading and reloading", look="Undrained triaxial test with one unload–reload. On reloading, IGS shoots above the stress ratio that the basic model can reach, then comes back. GIS reduces its extra stiffness near the state boundary surface, so it does not.",
+         runs=[("Basic", "hypo", {}), ("IGS", "igs", {}), ("GIS", "gis", {})], setup=dict(test="txcu", mode="loop", strain=4.0)),
 ]
