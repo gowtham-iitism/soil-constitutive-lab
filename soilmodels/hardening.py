@@ -6,48 +6,82 @@ from functools import lru_cache
 import numpy as np
 
 from .engine import C3, Model, P, surface
-from .tensor import I2, dev, g_mohr_coulomb, invariants, norm, num_gradient, tr
+from .tensor import I2, SQ2, dev, g_mohr_coulomb, invariants, num_gradient, tr
+
+
+def _cap_for(par, contract, Ei):
+    """alpha and cap modulus H that give Eoed and K0nc at sigma1 = pref.
+
+    On the K0 line the total strain rate (1/Eoed, no lateral strain) and the
+    stress rate (1, K0) are both known. What is left after the elastic strain
+    and the strain of the shear surface must come from the cap: its direction
+    fixes alpha and its size fixes H. Returns (alpha, H, True if attainable).
+    """
+    m = HardeningSoil(_internal=(1.5, par["Eoed"], Ei), _contract=contract, **par)
+    pref, K0 = par["pref"], par["K0nc"]
+    ds = np.array([K0, 1.0, K0, 0.0])
+    st = m.start(pref * ds)
+    left = np.array([0.0, 1 / par["Eoed"], 0.0, 0.0]) - np.linalg.solve(m.De(st), ds)
+    n, r, H, _ = m.mech(0, st)
+    left = left - r * max(n @ ds, 0.0) / H
+    p, q = pref * (1 + 2 * K0) / 3, pref * (1 - K0)
+    vol, shear = tr(left), left[1] - left[0]
+    ok = vol > 0 and shear > 0
+    vol = max(vol, 0.02 / par["Eoed"])
+    alpha = np.sqrt(1.5 * q * vol / (p * max(shear, 1e-12)))
+    ok, alpha = ok and 0.3 < alpha < 5.0, float(np.clip(alpha, 0.3, 5.0))
+    pp = np.sqrt(p * p + (q / alpha) ** 2)
+    load = (p * p + (q / alpha) ** 2) / (pref * pp)  # n : d(sigma) on the cap
+    return alpha, float(load / (vol * m.fac(m.qt(st.sig)[2]))), ok
 
 
 @lru_cache(maxsize=256)
-def _calibrate_cap(items):
-    """Cap shape alpha and hardening modulus so that a virgin oedometer test
-    returns the requested Eoed and K0nc at sigma1 = pref (c = 0 path)."""
+def _calibrate(items, contract):
+    """Internal parameters (alpha, H, E_i) for which normally consolidated soil
+    returns the input Eoed and K0nc (oedometer, sigma1 = pref) and E50 (drained
+    triaxial, sigma3 = pref), as asked for in Benz (2007), section 7.2.
+    Also tells whether all three could be met."""
     from .labtests import Setup, run
 
     par = dict(items)
-    pref, K0, Eo, Eur, nu = par["pref"], par["K0nc"], par["Eoed"], par["Eur"], par["nu"]
-    pp, qq = (1 + 2 * K0) / 3, 1 - K0
-    e1, e3 = (1 - 2 * nu * K0) / Eur, (K0 - nu * (1 + K0)) / Eur
-    ratio = (1 / Eo - e1) / (-e3 if abs(e3) > 1e-12 else -1e-12)
-    # closed-form start: cap mechanism alone
-    x = (2 * pp / 3) * (ratio - 1) / (qq * (ratio + 2))
-    alpha = 1 / np.sqrt(x) if x > 0.05 else 1.5
-    lam2p = (1 / Eo - e1) - 2 * e3
-    pcap = np.sqrt(pp**2 + qq**2 / alpha**2)
-    H = max(pcap / max(lam2p, 1e-9) / (pcap ** par["m"]), Eo * 0.2)
-    v = np.log([alpha, H])
 
-    def miss(v):
-        m = HardeningSoil(_cap=tuple(np.exp(v)), **{k: w for k, w in par.items()})
-        r = run(m, Setup(test="oed", sv0=0.4 * pref, K0=K0, smax=1.1 * pref, fine=0.5))
-        s1, s3, ey = r.sig[:, 1], r.sig[:, 0], r.eps[:, 1]
-        i, j = np.searchsorted(s1, [0.9 * pref, 1.08 * pref])
-        E = (s1[j] - s1[i]) / (ey[j] - ey[i])
-        return np.array([np.log(E / Eo), (s3[j] - s3[i]) / (s1[j] - s1[i]) - K0])
+    def miss(x):
+        """Error in ln E50 when E_i = E50 exp(x)."""
+        alpha, H, _ = _cap_for(par, contract, par["E50"] * np.exp(x))
+        m = HardeningSoil(_internal=(alpha, H, par["E50"] * np.exp(x)), _contract=contract, **par)
+        half = 0.5 * float(m.qf(par["pref"]))
+        t = run(m, Setup(test="txcd", sv0=par["pref"], strain=130 * half / par["E50"], fine=0.15))
+        q, ea = t.sig[:, 1] - t.sig[:, 0], t.eps[:, 1]
+        at = np.interp(half, q, ea) if q[-1] > half else ea[-1] * half / q[-1]
+        return np.log(half / at / par["E50"])
 
-    best, bestv = None, v
-    for _ in range(7):
-        f = miss(v)
-        err = np.abs(f).max()
-        if best is None or err < best:
-            best, bestv = err, v
-        if err < 0.01:
+    # E_i only where the cap can still supply the rest of the oedometer strain
+    grid = np.linspace(np.log(0.8), np.log(40.0), 60)
+    grid = [x for x in grid if _cap_for(par, contract, par["E50"] * np.exp(x))[2]] or [np.log(2 / (2 - par["Rf"]))]
+    a, b = grid[0], grid[-1]
+    x = float(np.clip(np.log(2.15), a, b))
+    best, bestx, fa, fb = np.inf, x, None, None
+    for _ in range(14):
+        f = miss(x)
+        if abs(f) < best:
+            best, bestx = abs(f), x
+        if best < 0.004 or b - a < 1e-3:
             break
-        J = np.column_stack([(miss(v + d) - f) / 0.05 for d in (np.array([0.05, 0]), np.array([0, 0.05]))])
-        dv = np.linalg.lstsq(J, -f, rcond=None)[0]
-        v = np.clip(v + np.clip(dv, -0.5, 0.5), np.log([0.3, 0.05 * Eo]), np.log([5.0, 100 * Eo]))
-    return tuple(np.exp(bestv))
+        if f > 0:
+            b, fb = x, f
+        else:
+            a, fa = x, f
+        if fa is not None and fb is not None:
+            x = a + (b - a) * float(np.clip(fa / (fa - fb), 0.1, 0.9))
+        elif fb is None:
+            x = b if b - a < 0.05 else min(a + max(-2 * f, 0.05), b)
+        else:
+            x = a if b - a < 0.05 else max(b - max(2 * f, 0.05), a)
+        if x == bestx:
+            break
+    Ei = par["E50"] * np.exp(bestx)
+    alpha, H, ok = _cap_for(par, contract, Ei)
+    return (alpha, H, float(Ei)), ok and best < 0.05
 
 
 class HardeningSoil(Model):
@@ -56,20 +90,24 @@ class HardeningSoil(Model):
     mech_names = ("shear surface", "cap", "Mohr–Coulomb failure")
     blurb = ("Two surfaces harden independently: a shear surface that opens up towards the Mohr–Coulomb failure surface as plastic shear strain grows, "
              "and a cap that is pushed outward by plastic compression. Stiffness depends on stress and differs for loading and unloading.")
-    equations = [r"f_s=\frac{2}{E_i}\frac{q}{1-q/q_a}-\frac{2q}{E_{ur}}-\gamma^p=0,\quad E_i=\frac{2E_{50}}{2-R_f}", r"f_c=\frac{q^2}{\alpha^2}+p'^2-p_p^2=0",
+    equations = [r"f_s=\frac{2}{E_i}\frac{q}{1-q/q_a}-\frac{2q}{E_{ur}}-\gamma^p=0,\quad q_a=q_f/R_f", r"f_c=\frac{q^2}{\alpha^2}+p'^2-p_p^2=0",
                  r"E_{50}=E_{50}^{ref}\left(\frac{c\cos\varphi+\sigma_3'\sin\varphi}{c\cos\varphi+p^{ref}\sin\varphi}\right)^m", r"\sin\psi_m=\frac{\sin\varphi_m-\sin\varphi_{cv}}{1-\sin\varphi_m\sin\varphi_{cv}}"]
     notes = ["Load–unload–reload in drained triaxial shows E₅₀ on loading and the stiffer Eᵤᵣ in the loop.",
              "Follow which surface is active: compression tests push the cap, triaxial shear opens the shear surface.",
-             "E₅₀ belongs to the shear surface alone. At OCR = 1 the cap yields as well and adds strain, so the E₅₀ read off the curve is about 12% below the input; from OCR = 2 upwards the two agree.",
-             "α and the cap modulus are found automatically so that the oedometer test returns your E_oed and K₀ⁿᶜ."]
+             "E_i, α and the cap modulus are internal. They are solved for automatically so that tests on normally consolidated soil (OCR = 1) return your E₅₀, E_oed and K₀ⁿᶜ.",
+             "With a high OCR the cap stays inactive and adds no strain, so the triaxial curve is stiffer than E₅₀ (about 15% with the default values)."]
     refs = ["Schanz, Vermeer & Bonnier (1999)"]
     params = [P("E50", "E₅₀ʳᵉᶠ (kPa)", 30000.0, 1000, 3e5, 1000), P("Eoed", "E_oedʳᵉᶠ (kPa)", 30000.0, 1000, 3e5, 1000), P("Eur", "Eᵤᵣʳᵉᶠ (kPa)", 90000.0, 3000, 1e6, 5000),
               P("m", "Stress exponent m", 0.5, 0.0, 1.0, 0.05), P("c", "Cohesion c′ (kPa)", 1.0, 0.0, 200, 1), P("phi", "Friction angle φ′ (°)", 35.0, 15, 48, 0.5), P("psi", "Dilation angle ψ (°)", 5.0, 0, 20, 0.5),
               P("nu", "νᵤᵣ", 0.2, 0.0, 0.35, 0.01, group="Advanced"), P("K0nc", "K₀ⁿᶜ", 0.43, 0.3, 0.8, 0.01, group="Advanced"), P("Rf", "Failure ratio R_f", 0.9, 0.5, 0.99, 0.01, group="Advanced"),
               P("pref", "Reference stress pʳᵉᶠ (kPa)", 100.0, 10, 500, 10, group="Advanced"), P("OCR", "Overconsolidation ratio (cap)", 1.0, 1.0, 20.0, 0.5)]
 
-    def __init__(self, _cap=None, **kw):
-        self._cap = _cap
+    contract = False  # HS: no plastic contraction in shear (sin psi_m >= 0)
+
+    def __init__(self, _internal=None, _contract=None, **kw):
+        self._internal = _internal
+        if _contract is not None:
+            self.contract = _contract
         super().__init__(**kw)
 
     def setup(self):
@@ -82,7 +120,11 @@ class HardeningSoil(Model):
         self.den = q["c"] * self.cf + q["pref"] * self.sf
         base = {p_.key: q[p_.key] for p_ in HardeningSoil.params}
         base["OCR"] = 1.0
-        self.alpha, self.Hc = self._cap or _calibrate_cap(tuple(sorted(base.items())))
+        internal, met = (self._internal, True) if self._internal else _calibrate(tuple(sorted(base.items())), self.contract)
+        self.alpha, self.Hc, self.Ei = internal
+        if not met:
+            self.advice = "E₅₀, E_oed and K₀ⁿᶜ cannot all be met with this set of parameters, so the curves will not return your input values. Eᵤᵣ should be at least 2 to 3 times E₅₀, and K₀ⁿᶜ close to 1 − sin φ′."
+        self.Mcs = 6 * self.scv / (3 - self.scv)
 
     # --- stress measures ------------------------------------------------------
     def qt(self, sig):
@@ -101,7 +143,7 @@ class HardeningSoil(Model):
     def hyper(self, q, s3):
         """Plastic shear strain mobilised by q~ at sigma3~."""
         m = self.fac(s3)
-        Ei = 2 * self.p["E50"] * m / (2 - self.p["Rf"])
+        Ei = self.Ei * m
         x = np.minimum(q / (self.qf(s3) / self.p["Rf"]), 0.9995)
         return 2 * q / (Ei * (1 - x)) - 2 * q / (self.p["Eur"] * m)
 
@@ -116,6 +158,16 @@ class HardeningSoil(Model):
 
     def small_strain_factor(self, st):
         return 1.0
+
+    def dilatancy(self, sm, eta):
+        """sin psi_m from the mobilised friction sin phi_m and eta = q/p."""
+        if sm >= self.scv or not self.contract:
+            return 0.0 if sm < 0.75 * self.sf and not self.contract else max((sm - self.scv) / (1 - sm * self.scv), 0.0)
+        # contraction after Li & Dafalias, Benz (2007) eqs. 7.39 and 7.40
+        M, sm = self.Mcs, max(sm, 1e-6)
+        ratio = eta * self.scv * (1 - sm) / (M * sm * (1 - self.scv))
+        x = max((M * max(ratio, 1e-6) ** (1 / 15) - eta) / 10, 0.0)
+        return -x / np.sqrt(1 + x * x)
 
     # --- yield surfaces: 0 shear, 1 cap, 2 Mohr-Coulomb failure --------------
     def fi(self, i, sig, k):
@@ -136,8 +188,7 @@ class HardeningSoil(Model):
         k = st.k
         n = num_gradient(lambda s: self.fi(i, s, k), st.sig)
         if i == 1:
-            p = tr(st.sig) / 3
-            rate = tr(n) * self.Hc * (k["pp"] / self.p["pref"]) ** self.p["m"]
+            rate = self.small_strain_factor(st) * tr(n) * self.Hc * self.fac(self.qt(st.sig)[2])
 
             def grow(lam):
                 st.k = {**st.k, "pp": max(st.k["pp"] + lam * rate, 0.5)}
@@ -145,7 +196,7 @@ class HardeningSoil(Model):
             return n, n, rate, grow
         p, q, s3 = self.qt(st.sig)
         sm = q / (2 * s3 + q + 2 * self.a)
-        sd = 0.0 if sm < 0.75 * self.sf else max((sm - self.scv) / (1 - sm * self.scv), 0.0)
+        sd = self.dilatancy(sm, q / max(p + self.a, 1e-6))
         if i == 2:
             sd = self.ss
         d = dev(num_gradient(lambda s: self.qt(s)[1], st.sig))
@@ -177,45 +228,77 @@ class HardeningSoil(Model):
         return {"Plastic shear strain γᵖ (%)": 100 * st.k["gp"], "Cap pressure pₚ (kPa)": st.k["pp"], "Elastic shear modulus G (MPa)": G / 1000}
 
 
+def _mat(v):
+    x = v[3] / SQ2
+    return np.array([[v[0], x, 0.0], [x, v[1], 0.0], [0.0, 0.0, v[2]]])
+
+
 class HSSmall(HardeningSoil):
     key, name = "hss", "HS-Small"
     blurb = ("Hardening Soil plus the very high stiffness of soil at tiny strains. The elastic shear modulus starts at G₀, decays with shear strain, and is "
              "restored at every load reversal, which gives hysteresis loops even inside the yield surfaces.")
-    equations = HardeningSoil.equations[:2] + [r"G_s=\frac{G_0}{1+0.385\,\gamma/\gamma_{0.7}},\qquad G_t=\frac{G_0}{(1+0.385\,\gamma/\gamma_{0.7})^2}\ge G_{ur}", r"\text{after a reversal: }\gamma_{0.7}\rightarrow2\gamma_{0.7}\ \text{(Masing)}"]
+    equations = HardeningSoil.equations[:2] + [r"G=G_0\left(\frac{2\gamma_{0.7}}{2\gamma_{0.7}+0.385\,\gamma_{hist}}\right)^2\ge G_{ur},\qquad \gamma_{hist}=\sqrt3\,\frac{\lVert\Delta\mathbf e\,\mathbf H\rVert}{\lVert\Delta\mathbf e\rVert}",
+                                               r"d\gamma^p=h_i\,d\gamma^p_{HS},\quad dp_p=h_i\,dp_{p,HS},\qquad h_i=\left(\frac{G_{min}}{G_{ur}}\right)^{1+E_{ur}/E_i}",
+                                               r"\tan\psi_m=-\tfrac{1}{10}\left(M e^{\frac{1}{15}\ln(p_{cs}/p)}-\eta\right)\quad(\varphi_m<\varphi_{cv})"]
     notes = ["Run small strain-controlled cycles (0.01–0.1 %) and look for hysteresis; repeat with HS to see none.",
              "The internal-variable view shows G jumping back to G₀ at each reversal.",
-             "Teaching version: strain history uses the last reversal point plus the virgin curve (extended Masing rules), a scalar simplification of Benz's strain-history tensor. Shear hardening is multiplied by (Gₘ/Gᵤᵣ)^(1+Eᵤᵣ/2E₅₀), Gₘ being the lowest tangent modulus so far, so that plastic strain does not mask G₀. That factor is written from memory of Benz's thesis and has not been checked against it."]
-    refs = ["Benz (2007); Benz, Vermeer & Schwab (2009)", "Hardin & Drnevich (1972); Dos Santos & Correia (2001)"]
+             "The strain history H is Benz's tensor. Each principal direction of the strain increment is checked for reversal on its own, so a change of direction erases only part of the memory.",
+             "γ₀.₇ is doubled in all loading. In first loading, plastic hardening supplies the rest of the stiffness decay; h_i slows it down while the soil is still in its small-strain range.",
+             "E_i, α and the cap modulus are found with the Hardening Soil model, so the extra small-strain stiffness leaves the measured E₅₀ about 4 to 12% above your input.",
+             "This is the Mohr–Coulomb version. Benz's thesis also has a Matsuoka–Nakai version, which is stronger in plane strain."]
+    refs = ["Benz (2007), Mitteilung 55, IGS, University of Stuttgart; Benz, Vermeer & Schwab (2009)", "Hardin & Drnevich (1972); Dos Santos & Correia (2001)"]
     params = HardeningSoil.params + [P("G0", "G₀ʳᵉᶠ (kPa)", 120000.0, 5000, 1e6, 5000), P("g07", "γ₀.₇ (%)", 0.015, 0.001, 0.1, 0.001)]
+    contract = True
+    paraelastic = True
+
+    def setup(self):
+        super().setup()
+        self.Gur = self.p["Eur"] / (2 * (1 + self.p["nu"]))
+        self.ratio0 = max(self.p["G0"] / self.Gur, 1.0)
 
     def init(self, sig0):
+        # hist: strain history tensor; mult: G/Gur now; gm: lowest G/Gur of first loading
         e, k = super().init(sig0)
-        return e, {**k, "er": np.zeros(4), "fac2": 1.0, "gmax": 0.0, "gh": 0.0}
+        return e, {**k, "hist": np.zeros((3, 3)), "mult": self.ratio0, "gm": self.ratio0}
 
     def moduli(self, st):
-        q = self.p
-        f = self.fac(self.qt(st.sig)[2])
-        Gur = q["Eur"] / (2 * (1 + q["nu"]))
-        x = 0.385 * st.k["gh"] / (st.k["fac2"] * q["g07"] / 100)
-        G = f * max(q["G0"] / (1 + x) ** 2, Gur)
-        return 2 * G * (1 + q["nu"]) / (3 * (1 - 2 * q["nu"])), G
+        nu = self.p["nu"]
+        G = self.fac(self.qt(st.sig)[2]) * self.Gur * st.k["mult"]
+        return 2 * G * (1 + nu) / (3 * (1 - 2 * nu)), G
 
     def small_strain_factor(self, st):
-        """Faster shear hardening while the soil is still in its small-strain range."""
-        q = self.p
-        Gur = q["Eur"] / (2 * (1 + q["nu"]))
-        Gm = max(q["G0"] / (1 + 0.385 * st.k["gmax"] / (q["g07"] / 100)) ** 2, Gur)
-        return (Gm / Gur) ** (1 + q["Eur"] / (2 * q["E50"]))
+        return st.k["gm"] ** (1 + self.p["Eur"] / self.Ei)
+
+    def _history(self, hist, deps):
+        """History strain before and after an increment, and the updated tensor
+        (Benz 2007, eqs. 6.1-6.7, with the sphere of size 100 of his Appendix A)."""
+        de, V = np.linalg.eigh(_mat(dev(deps)))
+        size = np.sqrt(de @ de)
+        if size < 1e-14:
+            return 0.0, 0.0, hist
+        H = V.T @ hist @ V
+        chi = np.diag(H)
+        T = np.where(chi * de < 0, 10 / np.sqrt(np.maximum(chi + 100, 1.0)), 1.0)
+        H = (H + 100 * np.eye(3)) * np.outer(T, T) - 100 * np.eye(3)
+        old = np.diag(H).copy()
+        H = H + np.diag(de)
+        g = [np.sqrt(3 * ((de * c) @ (de * c))) / size for c in (old, np.diag(H))]
+        return g[0], g[1], V @ H @ V.T
+
+    def _mean(self, g1, g2, scale):
+        """Mean G/Gur between two history strains (eq. 6.10, cut off at Gur)."""
+        F, ref = self.ratio0, scale * self.p["g07"] / 100 / 0.385
+        cut = (np.sqrt(F) - 1) * ref
+        if g2 - g1 < 1e-12:
+            return max(F / (1 + g1 / ref) ** 2, 1.0)
+        area = [F * min(g, cut) / (1 + min(g, cut) / ref) + max(g - cut, 0.0) for g in (g1, g2)]
+        return max((area[1] - area[0]) / (g2 - g1), 1.0)
+
+    def look_ahead(self, st, deps):
+        g1, g2, _ = self._history(st.k["hist"], deps)
+        old, mult = st.k["mult"], self._mean(g1, g2, 2.0)
+        st.k = {**st.k, "mult": mult, "gm": min(st.k["gm"], self._mean(g1, g2, 1.0))}
+        return abs(mult - old) > 0.03 * old
 
     def post(self, st, deps):
-        k = st.k
-        en, de = dev(st.eps), dev(deps)
-        er, f2, gm = k["er"], k["fac2"], k["gmax"]
-        if (en - de - er) @ de < 0 and norm(en - de - er) > 1e-9:  # reversal
-            er, f2 = en - de, 2.0
-        full = np.sqrt(1.5) * norm(en)
-        if full >= gm:
-            gm = full
-            if f2 > 1 and np.sqrt(1.5) * norm(en - er) > full:  # back on the virgin curve
-                er, f2 = np.zeros(4), 1.0
-        st.k = {**k, "er": er, "fac2": f2, "gmax": gm, "gh": np.sqrt(1.5) * norm(en - er)}
+        st.k = {**st.k, "hist": self._history(st.k["hist"], deps)[2]}

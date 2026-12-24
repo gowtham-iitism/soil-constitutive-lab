@@ -62,6 +62,8 @@ class Model:
     plane_strain_only = False
     mech_names: tuple = ()
     tol_rel = 1e-4
+    advice = ""  # warning about the chosen parameters, shown by the app
+    paraelastic = False  # True: stiffness depends on the strain direction, see look_ahead
     cone = False  # True: thin kinematic cone, integrated by step_cone
     deta = 0.02  # largest stress change per step, as a fraction of p
 
@@ -99,6 +101,10 @@ class Model:
 
     def post(self, st, deps):
         pass
+
+    def look_ahead(self, st, deps):
+        """Prepare a stiffness that depends on the coming strain increment.
+        Return True if it changed enough to predict the increment again."""
 
     def surfaces(self, st, pmax):
         return []
@@ -152,6 +158,17 @@ def step(model, st, S, E, resid, drive, room=None, meas=None):
     """
     if model.cone:
         return step_cone(model, st, S, E, resid, drive, room, meas)
+    if model.paraelastic:
+        for _ in range(2):  # predict the increment, then set the stiffness for it
+            trial = st.copy()
+            step_plain(model, trial, S, E, resid, drive, room, meas)
+            if not model.look_ahead(st, trial.eps - st.eps):
+                break
+    return step_plain(model, st, S, E, resid, drive, room, meas)
+
+
+def step_plain(model, st, S, E, resid, drive, room, meas):
+    """Explicit step with yield-crossing detection and drift correction."""
     De = model.De(st)
     pm = tr(st.sig) / 3
     tol = model.tol_rel * (abs(pm) + 1.0)

@@ -71,18 +71,70 @@ def test_mcc_isotropic_lines():
 
 
 # --- Hardening Soil --------------------------------------------------------------
+def secant_E50(m, s3=100.0):
+    r = run(m, Setup("txcd", sv0=s3, strain=5.0))
+    half = 0.5 * float(m.qf(s3))
+    return half / np.interp(half, r.sig[:, 1] - r.sig[:, 0], r.eps[:, 1])
+
+
 def test_hs_reference_moduli_and_strength():
-    # a large OCR keeps the cap out of the triaxial test, so E50 is the shear surface alone
-    o = go("hs", Setup("txcd"), c=0.1, OCR=20.0)
-    m = MODELS["hs"](c=0.1, OCR=1.0)
+    """Normally consolidated soil returns the input E50, Eoed and K0nc."""
+    o = go("hs", Setup("txcd"), c=0.1)
+    m = MODELS["hs"](c=0.1)
     qf = (0.1 / np.tan(np.radians(35)) + 100) * 2 * np.sin(np.radians(35)) / (1 - np.sin(np.radians(35)))
     assert o["qabs"].max() == pytest.approx(qf, rel=5e-3)
-    i = np.argmax(o["q"] >= qf / 2)
-    assert o["q"][i] / (o["ea"][i] / 100) == pytest.approx(30000, rel=0.06)
+    assert secant_E50(m) == pytest.approx(30000, rel=0.03)
     r = run(m, Setup("oed", sv0=40, K0=0.43, smax=110)).out
     a, b = np.searchsorted(r["sv"], [90, 108])
     assert (r["sv"][b] - r["sv"][a]) / (r["ea"][b] - r["ea"][a]) * 100 == pytest.approx(30000, rel=0.06)
     assert (r["sh"][b] - r["sh"][a]) / (r["sv"][b] - r["sv"][a]) == pytest.approx(0.43, abs=0.03)
+
+
+DENSE = dict(E50=30000.0, Eoed=30000.0, Eur=90000.0, m=0.55, c=0.0, phi=42.0, psi=16.0, nu=0.25, K0nc=0.40)
+LOOSE = dict(E50=12000.0, Eoed=16000.0, Eur=60000.0, m=0.75, c=0.0, phi=34.0, psi=0.0, nu=0.25, K0nc=0.44)
+CLAY = dict(E50=2150.0, Eoed=1050.0, Eur=11500.0, m=0.8, c=0.0, phi=20.0, psi=0.0, nu=0.2, K0nc=0.66)
+
+
+@pytest.mark.parametrize("par,Ei,alpha,KsKc", [(DENSE, 65488, 1.47, 1.84), (LOOSE, 23800, 1.56, 2.01), (CLAY, 14050, 0.78, 4.76)])
+def test_hs_internal_parameters(par, Ei, alpha, KsKc):
+    """Benz (2007), Table D.1: dense and loose Hostun sand, Kaolin clay."""
+    m = MODELS["hs"](**par)
+    assert m.Ei == pytest.approx(Ei, rel=0.10)
+    assert m.alpha == pytest.approx(alpha, rel=0.05)
+    Ks = par["Eur"] / (3 * (1 - 2 * par["nu"]))
+    assert 1 + Ks / m.Hc == pytest.approx(KsKc, rel=0.06)
+
+
+def test_hs_reports_parameters_that_cannot_be_met():
+    assert MODELS["hs"]().advice == "" and MODELS["hss"]().advice == ""
+    assert MODELS["hs"](phi=15.0).advice  # K0 = 0.43 lies outside failure at 15 degrees
+
+
+def test_hss_modulus_reduction():
+    """Benz (2007), Fig. 8.2: secant G in first loading stays near the Santos & Correia curve."""
+    r = run(MODELS["hss"](**DENSE, G0=108000.0, g07=0.02), Setup("txcd", strain=0.3))
+    g, q = r.eps[:, 1] - r.eps[:, 0], r.sig[:, 1] - r.sig[:, 0]
+    for x in (2.5e-5, 1e-4, 3e-4, 6.5e-4, 1.3e-3):
+        assert np.interp(x, g, q) / (2 * x) == pytest.approx(108000 / (1 + 0.385 * x / 2e-4), rel=0.18)
+
+
+def test_hss_strain_history():
+    m = MODELS["hss"](c=0.1)
+    h = np.zeros((3, 3))
+    d = np.array([-0.5e-4, 1e-4, -0.5e-4, 0.0])  # triaxial compression, shear strain 1.5e-4 per step
+    for _ in range(4):
+        _, g, h = m._history(h, d)
+    assert g == pytest.approx(6e-4, rel=1e-3)
+    assert m._history(h, -d)[0] == pytest.approx(0.0, abs=1e-9)  # full reversal: memory erased
+    side = np.array([0.0, 1e-4, -1e-4, 0.0])  # both active directions continue
+    assert 0 < m._history(h, side)[0] < 6e-4
+    part = np.array([0.7e-4, 1e-4, -1.7e-4, 0.0])  # x reverses, y and z continue
+    assert 0 < m._history(h, part)[0] < 6e-4
+    c, sn = np.cos(0.7), np.sin(0.7)  # same result in rotated axes
+    Q = np.array([[c, -sn, 0], [sn, c, 0], [0, 0, 1]])
+    M = Q @ np.diag(part[:3]) @ Q.T
+    turned = np.array([M[0, 0], M[1, 1], M[2, 2], np.sqrt(2) * M[0, 1]])
+    assert m._history(Q @ h @ Q.T, turned)[1] == pytest.approx(m._history(h, part)[1], rel=1e-6)
 
 
 def test_hss_starts_at_G0_and_shows_hysteresis():

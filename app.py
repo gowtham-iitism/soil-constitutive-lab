@@ -70,7 +70,7 @@ def simulate(specs, setup, title, dark):
         cols.update({"σ′₁ (kPa)": r.out["s1"], "σ′₂ (kPa)": r.out["s2"], "σ′₃ (kPa)": r.out["s3"], **r.out["internals"]})
         d = pd.DataFrame(cols)
         frames.append(d.iloc[np.unique(np.linspace(0, len(d) - 1, min(len(d), 3000)).astype(int))].reset_index(drop=True))
-    facts = [dict(q=float(np.abs(r.out["q"]).max()), tau=float(np.abs(r.out["tau"]).max()), eta=float(np.abs(r.out["eta"]).max()), msg=r.message) for r in out]
+    facts = [dict(q=float(np.abs(r.out["q"]).max()), tau=float(np.abs(r.out["tau"]).max()), eta=float(np.abs(r.out["eta"]).max()), msg=r.message, advice=r.model.advice) for r in out]
     return build(out, labels, title, dark), frames, facts
 
 
@@ -180,6 +180,8 @@ except (ValueError, FloatingPointError, np.linalg.LinAlgError, ZeroDivisionError
 
 tab_anim, tab_theory, tab_data = st.tabs(["Animation", "Theory", "Data"])
 with tab_anim:
+    for text in dict.fromkeys(f["advice"] for f in facts if f["advice"]):
+        st.warning(text)
     st.iframe(html, height=870, alt="Animated stress and strain paths with playback controls")
     st.download_button("Download this animation (HTML)", html, "soil-model-demo.html", "text/html", icon=":material/download:", on_click="ignore", help="One file that works offline in any browser, for lectures or sharing.")
 with tab_theory:
