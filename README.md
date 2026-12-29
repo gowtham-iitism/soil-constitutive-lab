@@ -45,29 +45,59 @@ Compression is positive, stresses are effective and in kPa, y is vertical. θ = 
 
 ## How far to trust it
 
-Run the checks with `pip install pytest` and `python -m pytest -q`. They compare the models with closed-form strengths, the exact undrained Cam Clay solution, Hardening Soil reference moduli, published SANISAND-MSf cycle counts the cyclic and drained strengths in the PM4Sand, PM4Sand3D and PM4Silt manuals, and the hypoplastic check curves published with numgeo.
+Use it to learn and teach how the models behave. **Do not use it for design.** Each model is a single-element implementation written from the published equations, not the authors' own code.
 
-Known gaps:
+### What has been checked
 
-* **PM4Sand** follows the version 3.3 manual (Boulanger & Ziotopoulou 2023). It reaches 3% strain in about 14, 14 and 13 cycles at D_R = 35, 55 and 75%, against a target of 15 (K₀ = 0.5). Drained peak strengths agree within about 3%.
-* **PM4Sand3D** follows the version 1 manual (Kippen, Boulanger & Ziotopoulou 2026). Drained peak strengths in triaxial, plane strain and simple shear tests agree within about 5%. Cyclic behaviour is only approximate:
-  * Cyclic triaxial tests take about 9, 11 and 16 cycles to 3% strain at the middle stress ratios (D_R = 35, 55 and 75%), against 10, 7 and 12. At low stress ratios loose sand fails in about half the manual's cycles, and dense sand may not fail at all.
-  * Cyclic simple shear takes about 20 and 18 cycles at D_R = 35 and 55%, against 15. At 75% it takes only 9; h_po = 0.40 in place of the manual's 0.15 brings it back to 15.
-  * The manual does not say how the starting point of loading changes when a back-stress component passes through zero. The rule used was chosen because it follows the manual's cyclic figures.
-  * The factors B and C of the flow rule are printed with a sign that does not agree with the manual's own Lode function. The printed sign is used, because only it reproduces the manual's figures. It makes no difference in triaxial tests.
-* **PM4Silt** follows the version 2.1 manual (Boulanger & Ziotopoulou 2023, revised 2024), including the post-shaking strength factor and reconsolidation. Undrained and drained strengths agree within a few percent.
-  * With the manual's inputs it mostly takes within about 15% of the manual's cycles to 3% strain at sᵤ/σ′vc = 0.25 and 0.50. At 0.75 without static shear it takes about 30% fewer; the reason is not known. That is a few percent in cyclic strength.
-  * Settlement after shaking is within about 20% of the manual at the default C_GC = 2 and up to about 25% larger at C_GC = 4. With F_su the strength falls to the right level, but at a smaller strain than in the manual.
-  * φ′max = 60° comes from OpenSees, since the manual gives no value.
-* **Hypoplastic models** are written from the published equations and checked against the curves in [numgeo-hypo-igs-isa-gis](https://github.com/j-machacek/numgeo-hypo-igs-isa-gis) by J. Machaček and co-workers (Machaček, Tafili & Grandas-Tavera 2026). None of that repository's GPL code is used here. For the same strain path (oedometer, undrained triaxial and cyclic simple shear), stresses agree within about 0.5% for IGS and GIS and 1.5% for ISA.
-  * The Lode-angle factor F follows the numgeo version, not von Wolffersdorff's original expression.
-  * numgeo's optional projection of stresses that overshoot is not included.
-  * ISA with a large β_h,max is sensitive to the starting intergranular strain, so its cycle counts are approximate.
-* **HS-Small** follows Benz's thesis (2007): the tensorial strain history, the doubled threshold strain, the hardening factor and the contraction rule. In drained triaxial tests on his dense Hostun sand the secant shear modulus stays within about 16% of the Santos & Correia curve up to a shear strain of 0.13%. On his loose sand it falls up to about a third below the curve near 0.03%. The measured E₅₀ is about 4 to 12% above the input, because the internal parameters are found without the small-strain stiffness. Only the Mohr–Coulomb version is included.
-* **Hardening Soil:** the internal parameters are solved for so that normally consolidated soil returns the input E₅₀, E_oed and K₀ⁿᶜ. For eight soils tabulated by Benz (2007), all three come back within about 3%. The internal stiffness E_i is within 8% of his value for six of them. For the two with the most cohesion it is higher, by 13% and 66%; the reason is not known. Some parameter sets cannot be met, and the app then shows a warning.
-* PM4Sand and PM4Silt are plane strain only, as in their manuals. Only PM4Silt has the softer moduli after shaking, so the other models settle less in the reconsolidation test. For triaxial tests on sand, choose PM4Sand3D.
+| Models | Compared with | Agreement |
+|---|---|---|
+| Tresca, Mohr–Coulomb, Drucker–Prager, Matsuoka–Nakai, Lade–Duncan | Exact strengths | Within 0.5% |
+| Modified Cam Clay, NorSand, SANISAND, basic hypoplasticity | Separately written solutions of the same equations, in monotonic triaxial tests | Mostly within 0.5% |
+| SANISAND | A separately written solution for undrained cyclic simple shear | p′ within 1%, shear strain within about 3% |
+| SANISAND-MSf | Cycles to initial liquefaction in Yang et al. (2022), cyclic simple shear | 4.0 and 10.5 cycles, against about 4 and 11 |
+| Hypoplasticity with IGS, GIS and ISA | [Curves published with numgeo](https://github.com/j-machacek/numgeo-hypo-igs-isa-gis), same strain paths | Stresses within about 0.5% (IGS, GIS) and 1.5% (ISA) |
+| Hardening Soil | Its own inputs E₅₀, E_oed and K₀ⁿᶜ, for eight soils in Benz (2007) | Within about 3% |
+| HS-Small | Stiffness decay curve, dense Hostun sand in Benz (2007) | Within about 16% up to 0.13% shear strain |
+| PM4Sand | Version 3.3 manual | Drained peak strength within about 3%; 13 to 14 cycles to 3% strain, against 15 |
+| PM4Sand3D | Version 1 manual | Drained peak strength within about 5%; cyclic tests only approximate |
+| PM4Silt | Version 2.1 manual | Strengths within a few percent; cycles to 3% strain mostly within about 15% |
 
-These are single-element teaching implementations of published equations, not the authors' own codes. **Do not use them for design.**
+To run the automated checks yourself: `pip install pytest`, then `python -m pytest -q`.
+
+### Where to be careful
+
+**Cyclic tests.** Read cycle counts as approximate, above all for these models:
+
+* **PM4Sand3D, cyclic triaxial:** about 9, 11 and 16 cycles to 3% strain at D_R = 35, 55 and 75%, against 10, 7 and 12 in the manual (middle stress ratios). At low stress ratios, loose sand fails in about half the manual's cycles and dense sand may not fail at all.
+* **PM4Sand3D, cyclic simple shear:** about 20, 18 and 9 cycles, against 15. For dense sand, h_po = 0.40 in place of the manual's 0.15 brings it back to 15.
+* **PM4Silt:** about 30% too few cycles for strong silt (sᵤ/σ′vc = 0.75) without static shear. The reason is not known. Settlement after shaking is within about 20% at C_GC = 2 and up to about 25% too large at C_GC = 4.
+* **ISA:** with a large β_h,max, the number of cycles is sensitive to the starting intergranular strain.
+* **SANISAND-MSf:** in strain-controlled true triaxial cycles starting from K₀ below 1, the volume change depends on the step size.
+
+**Stiffness.**
+
+* **HS-Small:** the measured E₅₀ is about 4 to 12% above the input. For loose sand, the shear modulus falls up to a third below the reference curve near 0.03% strain.
+* **Hardening Soil:** the internal stiffness E_i is within 8% of Benz's value for six of the eight soils. For the two most cohesive it is 13% and 66% higher; the reason is not known. Some sets of inputs cannot all be met, and the app then shows a warning.
+
+**What is left out.**
+
+* PM4Sand and PM4Silt work in plane strain only, as in their manuals. For triaxial tests on sand, use PM4Sand3D.
+* Only PM4Silt softens after shaking, so the other models settle less in the reconsolidation test.
+* HS-Small has only the Mohr–Coulomb failure criterion.
+* The hypoplastic models leave out numgeo's optional correction for stresses that overshoot.
+
+### Choices where the source is unclear
+
+* **PM4Sand3D flow rule:** the sign of factors B and C, as printed, disagrees with the manual's own Lode function. The printed sign is used because only it reproduces the manual's figures. It makes no difference in triaxial tests.
+* **PM4Sand3D loading history:** the manual does not say how the starting point of loading changes when a back-stress component passes through zero. The rule used is the one that best follows its cyclic figures.
+* **PM4Silt:** the manual gives no φ′max, so 60° is taken from OpenSees. With F_su, the strength drops to the right level but at a smaller strain than in the manual.
+* **Hypoplasticity:** the Lode-angle factor F follows numgeo, not von Wolffersdorff's original expression.
+
+### Sources
+
+PM4Sand: Boulanger & Ziotopoulou (2023). PM4Sand3D: Kippen, Boulanger & Ziotopoulou (2026). PM4Silt: Boulanger & Ziotopoulou (2023, revised 2024). Hardening Soil and HS-Small: Benz (2007). Hypoplastic check curves: Machaček, Tafili & Grandas-Tavera (2026); none of their GPL code is used here. The Theory tab in the app lists the references for every model.
+
+Found a mistake? Please [open an issue](https://github.com/gowtham-iitism/soil-constitutive-lab/issues).
 
 ## Licence
 
