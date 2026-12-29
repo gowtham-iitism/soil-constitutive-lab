@@ -427,3 +427,30 @@ def test_overshooting():
     s = Setup("txcu", mode="loop", strain=4)
     basic, igs, gis = (go(k, s)["eta"].max() for k in ("hypo", "igs", "gis"))
     assert igs > 1.08 * basic and gis < 1.02 * basic
+
+
+# --- faults found in the audit before publication ------------------------------------
+@pytest.mark.parametrize("key", ["mcc", "hs", "hss", "hypo", "igs", "isa", "gis"])
+@pytest.mark.parametrize("K0", [0.4, 0.5, 0.6])
+def test_isotropic_compression_compresses_at_low_K0(key, K0):
+    """Driven by axial strain, the test used to follow shear failure and lose p'."""
+    o = go(key, Setup("iso", K0=K0, smax=800))
+    assert o["p"][-1] == pytest.approx(800, rel=2e-3)
+    assert np.diff(o["p"]).min() > -1e-2
+    assert o["qabs"][-1] == pytest.approx(o["qabs"][0], abs=0.5)
+
+
+@pytest.mark.parametrize("test,K0,amp", [("psd", 0.5, 0.5), ("psd", 1.0, 1.0), ("tt", 0.5, 0.5), ("tt", 0.7, 0.5)])
+def test_msf_strain_cycles_stay_bounded(test, K0, amp):
+    """The tangent can become singular on unloading; one step used to run away."""
+    o = go("msf", Setup(test, mode="cyc_strain", amp=amp, K0=K0, cycles=5, fine=0.5))
+    assert np.isfinite(o["q"]).all() and o["cyc"][-1] == pytest.approx(5.25, abs=0.01)
+    assert o["qabs"].max() < 3.0 * o["p"].max()
+    assert np.abs(o["ev"]).max() < 10
+
+
+def test_msf_unload_reload_has_no_stress_spike():
+    r = run(MODELS["msf"](), Setup("psd", mode="loop", K0=0.5))
+    assert r.message == "" and r.out["ea"][-1] == pytest.approx(10, abs=0.01)
+    assert np.abs(np.diff(r.out["qx"])).max() < 5  # kPa per step
+    assert np.sign(r.out["q"][np.abs(r.out["qx"]) > 1]) == pytest.approx(np.sign(r.out["qx"][np.abs(r.out["qx"]) > 1]))

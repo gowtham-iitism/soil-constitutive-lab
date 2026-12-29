@@ -270,6 +270,9 @@ def step_cone(model, st, S, E, resid, drive, room, meas, follow=False):
         except np.linalg.LinAlgError:
             x = np.linalg.lstsq(J, rhs, rcond=None)[0]
         base = x[:, 0] + x[:, 2]
+        jump, most = norm(C @ base - g), 2 * lim + norm(resid)
+        if jump > most:  # nearly singular tangent: do not let it magnify the small corrections
+            base = base * (most / jump)
         ds = C @ x[:, 1]
         size = np.sqrt(ds @ ds)
         fr = min(1.0, lim / size) if size > 0 else 1.0
@@ -339,8 +342,13 @@ def step_cone(model, st, S, E, resid, drive, room, meas, follow=False):
         if lam <= 0 and last is not None:
             deps, fr, lam, dr, apply, n = last
         if lam > 0:
-            st.sig = st.sig + De @ deps - lam * dr
+            ds, before = De @ deps - lam * dr, st.k
             apply(lam)
+            if not max(norm(ds), p * norm(st.k["a"] - a0)) < 10 * lim + norm(resid):
+                # The tangent is singular here and the solution runs away. Step elastically.
+                st.k, lam = before, 0.0
+        if lam > 0:
+            st.sig = st.sig + ds
             st.k = {**st.k, "n": n}
             active = [0]
         else:

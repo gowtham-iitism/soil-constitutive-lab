@@ -32,7 +32,8 @@ TESTS = {
     "dssd": dict(name="Direct simple shear, drained", kind="dss", rows=[(ZERO, _u((X, 1))), (_u((Y, 1)), ZERO), (ZERO, _u((Z, 1))), (ZERO, _u((T, SQ2)))], meas=TAU, ps=True),
     "dssu": dict(name="Direct simple shear, undrained", kind="dss", rows=[(ZERO, _u((X, 1))), (ZERO, _u((Y, 1))), (ZERO, _u((Z, 1))), (ZERO, _u((T, SQ2)))], meas=TAU, undrained=True, ps=True),
     "tt": dict(name="True triaxial, constant p′ and b", kind="tt", rows=None, meas=Q_AX),
-    "iso": dict(name="Isotropic compression", kind="comp", rows=[(_u((X, 1), (Y, -1)), ZERO), (_u((Z, 1), (Y, -1)), ZERO), (ZERO, _u((T, 1))), (ZERO, _u((Y, 1)))], meas=VOLV / 3),
+    # driven by the volume change: at low K0 an axial strain could also be met by shear failure
+    "iso": dict(name="Isotropic compression", kind="comp", rows=[(_u((X, 1), (Y, -1)), ZERO), (_u((Z, 1), (Y, -1)), ZERO), (ZERO, _u((T, 1))), (ZERO, VOLV)], meas=VOLV / 3),
     "oed": dict(name="One-dimensional (oedometer) compression", kind="comp", rows=[(ZERO, _u((X, 1))), (ZERO, _u((Z, 1))), (ZERO, _u((T, 1))), (ZERO, _u((Y, 1)))], meas=_u((Y, 1)), ps=True),
 }
 

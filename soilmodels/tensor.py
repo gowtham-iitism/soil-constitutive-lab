@@ -66,6 +66,9 @@ def principal_path(sig):
     """
     hi, lo, z = principal(sig.T)
     m, r = 0.5 * (hi + lo), 0.5 * (hi - lo)
+    if np.abs(sig[:, 3]).max() < 1e-6 * (1 + np.abs(m).max()):  # no shear stress: the axes never turn
+        d = 0.5 * (sig[:, 1] - sig[:, 0])
+        return np.column_stack([m + d, m - d, z])
     d = np.zeros(len(r))
     first = np.argmax(r > 1e-6 * (1 + abs(m)))
     sgn = -1.0 if (sig[first, 0] - sig[first, 1]) > 1e-9 + abs(sig[first, 3]) else 1.0

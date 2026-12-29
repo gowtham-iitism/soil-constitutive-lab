@@ -176,7 +176,7 @@ try:
     with st.spinner("Running the test"):
         dark = (st.context.theme.type or "light") == "dark"
         html, frames, facts = simulate(tuple((a, b, c) for a, b, c in specs), tuple(sorted(setup.items())), title, dark)
-except (ValueError, FloatingPointError, np.linalg.LinAlgError, ZeroDivisionError) as err:
+except (ArithmeticError, ValueError, IndexError, np.linalg.LinAlgError) as err:
     st.error(f"This combination of parameters could not be simulated ({err}). Go back to the defaults and change one value at a time.")
     st.stop()
 
